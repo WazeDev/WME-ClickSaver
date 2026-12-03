@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            WME ClickSaver
 // @namespace       https://greasyfork.org/users/45389
-// @version         2026.11.24.001
+// @version         2026.12.03.001
 // @description     Various UI changes to make editing faster and easier.
 // @author          MapOMatic
 // @include         /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
@@ -25,9 +25,7 @@
 (function main() {
     'use strict';
 
-    const updateMessage = '1. Swapping the segment type from pedestrian to a drivable street or vice versa will now keep the house numbers<br>' +
-        '2. Replace deprecated updateAddress usage (and hopefully get rid of disappearing state value)<br>' +
-        '3. Compatibility fix. Thank you, jushag!';
+    const updateMessage = 'Icons should no longer jump around as much (especially in compact mode)';
     const scriptName = GM_info.script.name;
     const scriptVersion = GM_info.script.version;
     const downloadUrl = 'https://greasyfork.org/scripts/369629-wme-clicksaver/code/WME%20ClickSaver.user.js';
@@ -41,7 +39,7 @@
     async function clicksaver(argsObject) {
         /* eslint-disable object-curly-newline */
         const roadTypeDropdownSelector = 'div.road-type-select, div[class*="roadTypeSelect--"]';
-        const roadTypeChipSelector = 'wz-chip-select[class="road-type-chip-select"]';
+        const roadTypeChipSelector = 'wz-chip-select.road-type-chip-select';
         // const PARKING_SPACES_DROPDOWN_SELECTOR = 'select[name="estimatedNumberOfSpots"]';
         // const PARKING_COST_DROPDOWN_SELECTOR = 'select[name="costType"]';
         const settingsStoreName = 'clicksaver_settings';
@@ -133,25 +131,35 @@
             PS: { id: wmeRoadType.PRIMARY_STREET, wmeColor: '#f0ea58', svColor: '#cba12e', category: 'streets' },
             Pw: { id: wmeRoadType.ALLEY, wmeColor: '#64799a', svColor: '#64799a', category: 'streets' },
             mH: { id: wmeRoadType.MINOR_HIGHWAY, wmeColor: '#69bf88', svColor: '#ece589', category: 'highways' },
-            MH: { id: wmeRoadType.MAJOR_HIGHWAY, wmeColor: '#45b8d1', svColor: '#c13040', category: 'highways' },
+            MH: { id: wmeRoadType.MAJOR_HIGHWAY, wmeColor: '#45b8d1', svColor: '#c13040', svTextColor: '#ffffff', category: 'highways' },
             Fw: { id: wmeRoadType.FREEWAY, wmeColor: '#c577d2', svColor: '#387fb8', category: 'highways' },
             Rmp: { id: wmeRoadType.RAMP, wmeColor: '#b3bfb3', svColor: '#58c53b', category: 'highways' },
-            OR: { id: wmeRoadType.OFF_ROAD, wmeColor: '#867342', svColor: '#82614a', category: 'otherDrivable' },
+            OR: { id: wmeRoadType.OFF_ROAD, wmeColor: '#867342', wmeTextColor: '#ffffff', svColor: '#82614a', svTextColor: '#ffffff', category: 'otherDrivable' },
             PLR: { id: wmeRoadType.PARKING_LOT_ROAD, wmeColor: '#ababab', svColor: '#2282ab', category: 'otherDrivable' },
             PR: { id: wmeRoadType.PRIVATE_ROAD, wmeColor: '#beba6c', svColor: '#00ffb3', category: 'otherDrivable' },
             Fer: { id: wmeRoadType.FERRY, wmeColor: '#d7d8f8', svColor: '#ff8000', category: 'otherDrivable' },
-            RR: { id: wmeRoadType.RAILROAD, wmeColor: '#c62925', svColor: '#ffffff', category: 'nonDrivable' },
+            RR: { id: wmeRoadType.RAILROAD, wmeColor: '#c62925', wmeTextColor: '#ffffff', svColor: '#ffffff', category: 'nonDrivable' },
             RT: { id: wmeRoadType.RUNWAY_TAXIWAY, wmeColor: '#ffffff', svColor: '#00ff00', category: 'nonDrivable' },
             WT: { id: wmeRoadType.WALKING_TRAIL, wmeColor: '#b0a790', svColor: '#00ff00', category: 'pedestrian' },
-            PB: { id: wmeRoadType.PEDESTRIAN_BOARDWALK, wmeColor: '#9a9a9a', svColor: '#0000ff', category: 'pedestrian' },
-            Sw: { id: wmeRoadType.STAIRWAY, wmeColor: '#999999', svColor: '#b700ff', category: 'pedestrian' }
+            PB: { id: wmeRoadType.PEDESTRIAN_BOARDWALK, wmeColor: '#9a9a9a', svColor: '#0000ff', svTextColor: '#ffffff', category: 'pedestrian' },
+            Sw: { id: wmeRoadType.STAIRWAY, wmeColor: '#999999', svColor: '#b700ff', svTextColor: '#ffffff', category: 'pedestrian' }
         };
 
         /* eslint-enable object-curly-newline */
         let _settings = {};
         let trans; // Translation object
         let swapPedestrianPermitted = false;
-        let roadTypeButtonsRequestId = 0;
+
+        function latestAsync(compute, render) {
+            let latest = 0;
+            return async (...args) => {
+                const run = ++latest;
+                const data = await compute(...args);
+                if (run === latest && data != null) {
+                    render(data);
+                }
+            };
+        }
 
         // function log(message) {
         //     console.log('ClickSaver:', message);
@@ -377,23 +385,70 @@
             });
         }
 
-        async function onAddAltCityButtonClick() {
-            const segmentId = (await sdk.Editing.getSelection()).ids[0];
-            const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
-
-            $('wz-button[class="add-alt-street-btn"]').click();
-            await waitForElem('wz-autocomplete.alt-street-name');
-
-            // Set the street name field
-            let result = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
-            result.shadowElem.focus();
-            result.shadowElem.value = addr?.street?.name ?? '';
-
-            // Clear the city name field
-            result = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
-            result.shadowElem.focus();
-            result.shadowElem.value = null;
-        }
+        const addRoadTypeButtons = latestAsync(
+            async () => {
+                if (!$(roadTypeDropdownSelector).length || !isChecked('csRoadTypeButtonsCheckBox')) {
+                    return { segment: null };
+                }
+                const segmentId = (await getSelectedSegments())?.[0];
+                if (segmentId == null) {
+                    return null;
+                }
+                const segment = await sdk.DataModel.Segments.getById({ segmentId });
+                return segment ? { segment } : null;
+            },
+            ({ segment }) => {
+                $('#csRoadTypeButtonsContainer').remove();
+                if (!segment) {
+                    return;
+                }
+                const $dropDown = $(roadTypeDropdownSelector);
+                if (!$dropDown.length) {
+                    return;
+                }
+                const isPed = isPedestrianTypeSegment(segment);
+                const isDisabled = Boolean($dropDown.find('wz-select')[0]?.disabled)
+                    || $dropDown[0].getAttribute('disabled') === 'true';
+                const $container = $('<div>', { id: 'csRoadTypeButtonsContainer', class: 'cs-rt-buttons-container' });
+                const $street = $('<div>', { id: 'csStreetButtonContainer', class: 'cs-rt-buttons-group' });
+                const $highway = $('<div>', { id: 'csHighwayButtonContainer', class: 'cs-rt-buttons-group' });
+                const $otherDrivable = $('<div>', { id: 'csOtherDrivableButtonContainer', class: 'cs-rt-buttons-group' });
+                const $nonDrivable = $('<div>', { id: 'csNonDrivableButtonContainer', class: 'cs-rt-buttons-group' });
+                const $pedestrian = $('<div>', { id: 'csPedestrianButtonContainer', class: 'cs-rt-buttons-group' });
+                const divs = {
+                    streets: $street,
+                    highways: $highway,
+                    otherDrivable: $otherDrivable,
+                    nonDrivable: $nonDrivable,
+                    pedestrian: $pedestrian
+                };
+                Object.keys(roadTypeSettings).forEach(roadTypeKey => {
+                    if (_settings.roadTypeButtons.includes(roadTypeKey)) {
+                        const roadTypeSetting = roadTypeSettings[roadTypeKey];
+                        if (!isDisabled && ((roadTypeSetting.category === 'pedestrian' && isPed) || (roadTypeSetting.category !== 'pedestrian' && !isPed))) {
+                            const $div = divs[roadTypeSetting.category];
+                            $div.append(
+                                $('<button>', {
+                                    type: 'button',
+                                    class: `cs-rt-button cs-rt-button-${roadTypeKey}`,
+                                    title: I18n.t('segment.road_types')[roadTypeSetting.id]
+                                })
+                                    .text(trans.roadTypeButtons[roadTypeKey].text)
+                                    .on('click', () => {
+                                        errorHandler(() => onRoadTypeButtonClick(roadTypeSetting.id));
+                                    })
+                            );
+                        }
+                    }
+                });
+                if (isPed) {
+                    $container.append($pedestrian);
+                } else {
+                    $container.append($street).append($highway).append($otherDrivable).append($nonDrivable);
+                }
+                $dropDown.before($container);
+            }
+        );
 
         async function onRoadTypeButtonClick(roadType) {
             const selection = await sdk.Editing.getSelection();
@@ -425,115 +480,54 @@
             }
         }
 
-        async function addRoadTypeButtons() {
-            const requestId = ++roadTypeButtonsRequestId;
-            const selection = await sdk.Editing.getSelection();
-            if (selection?.objectType !== 'segment') return;
-            const segmentId = selection.ids[0];
-            if (segmentId == null) return;
-            const segment = await sdk.DataModel.Segments.getById({ segmentId });
-            if (!segment || requestId !== roadTypeButtonsRequestId) return;
-            const isPed = isPedestrianTypeSegment(segment);
-            const $dropDown = $(roadTypeDropdownSelector);
-            if (!$dropDown.length) return;
-            const isDisabled = $dropDown[0].getAttribute('disabled') === 'true';
-            $('#csRoadTypeButtonsContainer').remove();
-            const $container = $('<div>', { id: 'csRoadTypeButtonsContainer', class: 'cs-rt-buttons-container', style: 'display: inline-table;' });
-            const $street = $('<div>', { id: 'csStreetButtonContainer', class: 'cs-rt-buttons-group' });
-            const $highway = $('<div>', { id: 'csHighwayButtonContainer', class: 'cs-rt-buttons-group' });
-            const $otherDrivable = $('<div>', { id: 'csOtherDrivableButtonContainer', class: 'cs-rt-buttons-group' });
-            const $nonDrivable = $('<div>', { id: 'csNonDrivableButtonContainer', class: 'cs-rt-buttons-group' });
-            const $pedestrian = $('<div>', { id: 'csPedestrianButtonContainer', class: 'cs-rt-buttons-group' });
-            const divs = {
-                streets: $street,
-                highways: $highway,
-                otherDrivable: $otherDrivable,
-                nonDrivable: $nonDrivable,
-                pedestrian: $pedestrian
-            };
-            Object.keys(roadTypeSettings).forEach(roadTypeKey => {
-                if (_settings.roadTypeButtons.includes(roadTypeKey)) {
-                    const roadTypeSetting = roadTypeSettings[roadTypeKey];
-                    if (!isDisabled && ((roadTypeSetting.category === 'pedestrian' && isPed) || (roadTypeSetting.category !== 'pedestrian' && !isPed))) {
-                        const $div = divs[roadTypeSetting.category];
-                        $div.append(
-                            $('<div>', {
-                                class: `btn cs-rt-button cs-rt-button-${roadTypeKey} btn-positive`,
-                                title: I18n.t('segment.road_types')[roadTypeSetting.id]
-                            })
-                                .text(trans.roadTypeButtons[roadTypeKey].text)
-                                .data('rtId', roadTypeSetting.id)
-                                .click(function rtbClick() {
-                                    const roadTypeId = $(this).data('rtId');
-                                    errorHandler(() => onRoadTypeButtonClick(roadTypeId));
-                                })
-                        );
-                    }
-                }
-            });
-            if (isPed) {
-                $container.append($pedestrian);
-            } else {
-                $container.append($street).append($highway).append($otherDrivable).append($nonDrivable);
-            }
-            $dropDown.before($container);
-        }
-
         // Function to add an event listener to the chip select for the road type in compact mode
         function addCompactRoadTypeChangeEvents() {
-            const chipSelect = document.getElementsByClassName('road-type-chip-select')[0];
+            const chipSelect = document.querySelector(roadTypeChipSelector);
+            if (!chipSelect || chipSelect.dataset.csChipListenerAttached) {
+                return;
+            }
+            chipSelect.dataset.csChipListenerAttached = 'true';
             chipSelect.addEventListener('chipSelected', evt => {
-                const rtValue = evt.detail.value;
-                errorHandler(() => onRoadTypeButtonClick(rtValue));
+                if (isChecked('csRoadTypeButtonsCheckBox')) {
+                    errorHandler(() => onRoadTypeButtonClick(evt.detail.value));
+                }
             });
         }
 
         // Function to add road type colors to the chips in compact mode
-        async function addCompactRoadTypeColors() {
-            // TODO: Clean this up. Was combined from two functions.
-            try {
-                const userSettings = await sdk.Settings.getUserSettings();
-                if (userSettings.isCompactMode
-                    && isChecked('csAddCompactColorsCheckBox')
-                    && (await sdk.Editing.getSelection())?.objectType === 'segment') {
-                    const useOldColors = _settings.useOldRoadColors;
-                    await waitForElem('.road-type-chip-select wz-checkable-chip');
-                    $('.road-type-chip-select wz-checkable-chip').addClass('cs-compact-button');
-                    Object.values(roadTypeSettings).forEach(roadType => {
-                        const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
-                        const rtChip = $(`.road-type-chip-select wz-checkable-chip[value=${roadType.id}]`);
-                        if (rtChip.length !== 1) return;
-                        waitForShadowElem(`.road-type-chip-select wz-checkable-chip[value='${roadType.id}']`, 'div').then(result => {
-                            const $elem = $(result.shadowElem);
-                            const padding = $elem.hasClass('checked') ? '0px 3px' : '0px 4px';
-                            $elem.css({ backgroundColor: bgColor, padding, color: 'black' });
-                        }).catch(ex => {
-                            if (!(ex instanceof WaitForElementError)) console.error(`${argsObject.scriptName}:`, ex);
-                        });
-                    });
-
-                    const result = await waitForShadowElem('.road-type-chip-select wz-checkable-chip[checked=""]', 'div');
-                    $(result.shadowElem).css({ border: 'black 2px solid', padding: '0px 3px' });
-
-                    $('.road-type-chip-select wz-checkable-chip').each(function updateRoadTypeChip() {
-                        const style = {};
-                        if (this.checked) {
-                            style.border = 'black 2px solid';
-                            style.padding = '0px 3px';
-                        } else {
-                            style.border = '';
-                            style.padding = '0px 4px';
-                        }
-                        $(this.shadowRoot.querySelector('div')).css(style);
-                    });
-                }
-            } catch (ex) {
-                if (ex instanceof WaitForElementError) {
-                    // waitForElem will throw an error if Undo causes a deselection. Ignore it.
-                } else {
-                    throw ex;
-                }
+        function addCompactRoadTypeColors() {
+            const chipSelect = document.querySelector('.road-type-chip-select');
+            if (!chipSelect) {
+                return;
             }
+            const compactColorsEnabled = isChecked('csAddCompactColorsCheckBox');
+
+            chipSelect.querySelectorAll('wz-checkable-chip').forEach(chip => {
+                const chipValue = chip.getAttribute('value') ?? chip.value;
+                if (chipValue === 'MIXED' || chip.hasAttribute('disabled') || chip.disabled) {
+                    return;
+                }
+
+                // Suppress WME's width-changing inline checkmark when compact colors are enabled
+                chip.showCheckIconWhenChecked = !compactColorsEnabled;
+
+                const parent = chip.parentElement;
+                if (!parent || parent === chipSelect) {
+                    return;
+                }
+
+                parent.classList.toggle('cs-chip-wrapper', compactColorsEnabled);
+                const existingBadge = parent.querySelector(':scope > .cs-chip-check-badge');
+                if (!compactColorsEnabled) {
+                    existingBadge?.remove();
+                } else if (!existingBadge) {
+                    const badge = document.createElement('span');
+                    badge.className = 'cs-chip-check-badge';
+                    badge.setAttribute('aria-hidden', 'true');
+                    badge.innerHTML = '<i class="w-icon w-icon-checkmark"></i>';
+                    parent.appendChild(badge);
+                }
+            });
         }
 
         // function isPLA(item) {
@@ -619,69 +613,95 @@
         //     $dropDown.hide();
         // }
 
-        async function addAddAltCityButton($container) {
-            // Only show the button if every segment has the same primary city and street.
-            if (!(await selectedPrimaryStreetsAreEqual())) {
-                return;
-            }
+        const addSwapPrimaryNameButton = latestAsync(
+            async () => {
+                if (!isChecked('csAddSwapPrimaryNameCheckBox')) {
+                    return { primaryAddress: null };
+                }
 
-            const $button = $('<wz-button>')
-                .text(trans.addAltCityButtonText)
-                .click(onAddAltCityButtonClick)
-                .attr({
-                    size: 'sm',
-                    color: 'text'
-                });
+                const selection = await getSelectedSegments();
+                if (!selection?.length) {
+                    return null;
+                }
 
-            $container.append($button);
-        }
+                const [addresses, permissions] = await Promise.all([
+                    getAddresses(selection),
+                    Promise.all(selection.map(segmentId => sdk.DataModel.Segments.hasPermissions({
+                        segmentId,
+                        permission: 'EDIT_PROPERTIES'
+                    })))
+                ]);
+                const primaryAddress = addresses[0];
+                if (!permissions.every(Boolean) || !primaryAddress?.street?.name || !primaryAddress?.altStreets?.length) {
+                    return { primaryAddress: null };
+                }
+                if (addresses.length > 1 && (!arePrimaryStreetsEqual(addresses) || !areAltStreetsEqual(addresses))) {
+                    return { primaryAddress: null };
+                }
 
-        async function addSwapPrimaryNameButton() {
-            if (!isChecked('csAddSwapPrimaryNameCheckBox')) {
-                return;
-            }
-            if (!(await selectedPrimaryStreetsAreEqual()) || !(await selectedAltStreetsAreEqual())) {
-                return;
-            }
+                if (!document.querySelector('span.alt-street-preview')) {
+                    try {
+                        await waitForElem('span.alt-street-preview');
+                    } catch (ex) {
+                        if (ex instanceof WaitForElementError) {
+                            return null;
+                        }
+                        throw ex;
+                    }
+                }
 
-            await waitForElem('.alt-streets-control');
-
-            const selection = await getSelectedSegments();
-            if (!selection) {
-                return;
-            }
-
-            const id = 'csAddSwapPrimaryName';
-            const altStreetSpans = $('span.alt-street-preview').toArray();
-            const [primaryAddress, ...altStreets] = await Promise.all([
-                sdk.DataModel.Segments.getAddress({ segmentId: selection[0] }),
-                ...altStreetSpans.map(span => sdk.DataModel.Streets.getById({ streetId: Number($(span).attr('data-id')) }))
-            ]);
-
-            altStreetSpans.forEach((altStreetSpan, index) => {
-                const isPrimaryStreetName = primaryAddress.street?.name === altStreets[index]?.name;
-                const swappingIconElement = $(altStreetSpan).find(`#${id}`);
-                if (isPrimaryStreetName) {
-                    swappingIconElement.remove();
+                return { primaryAddress };
+            },
+            ({ primaryAddress }) => {
+                const btnClass = 'cs-swap-primary-name-btn';
+                if (!primaryAddress) {
+                    $(`.alt-streets-control .${btnClass}`).remove();
                     return;
                 }
 
-                const swappingIconExists = swappingIconElement.length > 0;
-                if (swappingIconExists) {
-                    return;
-                }
-                const swapStreetNameButton = $('<i>', {
-                    id,
-                    class: 'w-icon w-icon-arrow-up alt-edit-button'
-                });
+                const altStreetNamesById = new Map(
+                    (primaryAddress.altStreets ?? [])
+                        .filter(alt => alt?.street?.id != null)
+                        .map(alt => [alt.street.id, alt.street.name])
+                );
+                const altStreetSpans = $('span.alt-street-preview').toArray();
 
-                $(altStreetSpan).append(swapStreetNameButton);
-                swapStreetNameButton.click(function onSwapIconClick() {
-                    const selectedStreetId = Number($(this).parent().attr('data-id'));
-                    errorHandler(() => onSwapStreetNamesClick(selectedStreetId));
+                altStreetSpans.forEach(altStreetSpan => {
+                    const $span = $(altStreetSpan);
+                    const streetId = Number($span.attr('data-id'));
+                    const swappingIconElement = $span.find(`.${btnClass}`);
+                    if (!altStreetNamesById.has(streetId) || primaryAddress.street?.name === altStreetNamesById.get(streetId)) {
+                        swappingIconElement.remove();
+                        return;
+                    }
+
+                    if (swappingIconElement.length > 0) {
+                        return;
+                    }
+
+                    const swapStreetNameButton = $('<i>', {
+                        class: `w-icon w-icon-arrow-up alt-edit-button ${btnClass}`,
+                        role: 'button',
+                        tabindex: '0',
+                        title: trans.prefs.showSwapStreetNamesButton,
+                        'aria-label': trans.prefs.showSwapStreetNamesButton
+                    });
+
+                    $span.append(swapStreetNameButton);
+                    const triggerSwap = () => {
+                        errorHandler(() => onSwapStreetNamesClick(streetId));
+                    };
+                    swapStreetNameButton
+                        .on('click', triggerSwap)
+                        .on('keydown', evt => {
+                            if (evt.key === 'Enter' || evt.key === ' ') {
+                                evt.preventDefault();
+                                triggerSwap();
+                            }
+                        });
                 });
-            });
-        }
+            }
+        );
 
         async function onSwapStreetNamesClick(selectedStreetId) {
             const selectedSegments = await getSelectedSegments();
@@ -725,24 +745,74 @@
             // });
         }
 
-        async function addRemoveAddressButton($container) {
-            if (!isChecked('csRemoveStreetNameCheckBox') && !isChecked('csRemoveCityNameCheckBox')) {
-                return;
+        const updateAddressButtons = latestAsync(
+            async () => {
+                if (!$('#segment-edit-general div.address-edit').length) {
+                    return null;
+                }
+                const showRemove = isChecked('csAddRemoveAddressButtonCheckBox')
+                    && (isChecked('csRemoveStreetNameCheckBox') || isChecked('csRemoveCityNameCheckBox'));
+                const showAltCity = isChecked('csAddAltCityButtonCheckBox');
+                if (!showRemove && !showAltCity) {
+                    return { showRemove: false, showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
+                }
+
+                const [hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
+                    showRemove ? segmentWithStreetNameHasHouseNumbers() : false,
+                    showAltCity ? selectedPrimaryStreetsAreEqual() : false
+                ]);
+                return { showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual };
+            },
+            ({ showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
+                const $addressEdit = $('#segment-edit-general div.address-edit');
+                if (!$addressEdit.length) {
+                    return;
+                }
+                if (!showRemove && !showAltCity) {
+                    const $existing = $addressEdit.prev('#csAddressButtonContainer');
+                    $existing.children('.cs-address-btn').remove();
+                    if ($existing.hasClass('cs-address-btn-container--compact')) {
+                        $existing.remove();
+                    }
+                    return;
+                }
+
+                const $container = createSharedAddressButtonContainer();
+                if (showRemove) {
+                    $container.append(createRemoveAddressButton(hasHouseNumbers));
+                }
+                if (showAltCity && primaryStreetsEqual) {
+                    $container.append(createAddAltCityButton());
+                }
+            }
+        );
+
+        function createSharedAddressButtonContainer() {
+            const $addressEdit = $('#segment-edit-general div.address-edit');
+            const $existing = $addressEdit.prev('#csAddressButtonContainer');
+            if ($existing.length) {
+                $existing.children('.cs-address-btn').remove();
+                return $existing;
             }
 
-            const translation = getRemoveAddressButtonTranslation();
-            const hasHouseNumbers = await segmentWithStreetNameHasHouseNumbers();
-            const $button = $('<wz-button>')
-                .text(translation)
-                .click(onRemoveAddressButton)
-                .attr({
-                    size: 'sm',
-                    color: 'text',
-                    disabled: hasHouseNumbers,
-                    title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
-                });
+            const $wzLabel = $addressEdit.prev('wz-label');
+            const $container = $('<div>', { id: 'csAddressButtonContainer' });
 
-            $container.append($button);
+            if ($wzLabel.css('display') === 'none') {
+                $container.addClass('cs-address-btn-container--compact');
+            } else {
+                $container.append($wzLabel);
+            }
+
+            $addressEdit.before($container);
+            return $container;
+        }
+
+        function createRemoveAddressButton(hasHouseNumbers) {
+            return createAddressActionButton(getRemoveAddressButtonTranslation(), onRemoveAddressButton, {
+                disabled: hasHouseNumbers,
+                title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
+            });
         }
 
         async function segmentWithStreetNameHasHouseNumbers() {
@@ -800,37 +870,83 @@
             }
         }
 
-        async function addSwapPedestrianButton() {
-            const CONTAINER_ID = 'csSwapPedestrianContainer';
-            const selectedSegmentsIds = await getSelectedSegments();
-            $(`#${CONTAINER_ID}`).remove();
-
-            if (selectedSegmentsIds?.length !== 1) {
-                return;
-            }
-
-            const BUTTON_ID = 'csBtnSwapPedestrianRoadType';
-
-            const $button = $('<div>', {
-                id: BUTTON_ID,
-                title: trans.prefs.showSwapDrivingWalkingButton_Title,
-                css: { display: 'inline-block', cursor: 'pointer' }
-            }).append(`
-                <i class="w-icon w-icon-streetview w-icon-lg"></i>
-                <i class="fa fa-arrows-h fa-lg" style="color: #e84545; vertical-align: top;"></i>
-                <i class="w-icon w-icon-car w-icon-lg"></i>
-            `)
-                .on('click', onSwapPedestrianButtonClick);
-
-            const $container = $('<div>', {
-                id: CONTAINER_ID,
-                css: { whiteSpace: 'nowrap', float: 'right', display: 'inline' }
-            }).append($button);
-
-            // Insert swap button in the correct location based on display mode.
-            const $label = $('#segment-edit-general > form > div > div.road-type-control > wz-label');
-            $label.css({ display: 'inline' }).append($container);
+        function createAddAltCityButton() {
+            return createAddressActionButton(trans.addAltCityButtonText, onAddAltCityButtonClick);
         }
+
+        function createAddressActionButton(text, onClick, attrs = {}) {
+            return $('<wz-button>')
+                .addClass('cs-address-btn')
+                .text(text)
+                .on('click', onClick)
+                .attr({
+                    size: 'sm',
+                    color: 'text',
+                    ...attrs
+                });
+        }
+
+        async function onAddAltCityButtonClick() {
+            const segmentId = (await sdk.Editing.getSelection()).ids[0];
+            const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
+
+            $('wz-button[class="add-alt-street-btn"]').click();
+            await waitForElem('wz-autocomplete.alt-street-name');
+
+            // Set the street name field
+            let result = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
+            result.shadowElem.focus();
+            result.shadowElem.value = addr?.street?.name ?? '';
+
+            // Clear the city name field
+            result = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
+            result.shadowElem.focus();
+            result.shadowElem.value = null;
+        }
+
+        const addSwapPedestrianButton = latestAsync(
+            async () => {
+                if (!$('#segment-edit-general > form > div > div.road-type-control > wz-label').length) {
+                    return null;
+                }
+                if (!swapPedestrianPermitted || !isChecked('csAddSwapPedestrianButtonCheckBox')) {
+                    return { show: false };
+                }
+                const selectedSegmentsIds = await getSelectedSegments();
+                return { show: selectedSegmentsIds?.length === 1 };
+            },
+            ({ show }) => {
+                const CONTAINER_ID = 'csSwapPedestrianContainer';
+                $(`#${CONTAINER_ID}`).remove();
+                if (!show) {
+                    return;
+                }
+
+                const $label = $('#segment-edit-general > form > div > div.road-type-control > wz-label');
+                if (!$label.length) {
+                    return;
+                }
+
+                const $button = $('<button>', {
+                    type: 'button',
+                    id: 'csBtnSwapPedestrianRoadType',
+                    title: trans.prefs.showSwapDrivingWalkingButton_Title,
+                    'aria-label': trans.prefs.showSwapDrivingWalkingButton_Title
+                }).append(`
+                    <i class="w-icon w-icon-walk" aria-hidden="true"></i>
+                    <i class="w-icon w-icon-arrow-two-way cs-swap-ped-arrow" aria-hidden="true"></i>
+                    <i class="w-icon w-icon-car" aria-hidden="true"></i>
+                `)
+                    .on('click', onSwapPedestrianButtonClick);
+
+                const $container = $('<div>', {
+                    id: CONTAINER_ID,
+                    class: 'cs-swap-ped-container'
+                }).append($button);
+
+                $label.after($container);
+            }
+        );
 
         async function onSwapPedestrianButtonClick() {
             if (_settings.warnOnPedestrianTypeSwap) {
@@ -943,22 +1059,32 @@
             }
 
             const addresses = await getAddresses(selection);
-            const firstStreetId = addresses[0]?.street?.id;
-            return addresses.every(addr => addr.street?.id === firstStreetId);
+            return arePrimaryStreetsEqual(addresses);
         }
 
-        async function selectedAltStreetsAreEqual() {
-            const selection = await getSelectedSegments();
-            if (!selection) {
-                return false;
+        function arePrimaryStreetsEqual(addresses) {
+            if ((addresses?.length ?? 0) <= 1) {
+                return true;
             }
-            const addresses = (await getAddresses(selection))
-                .map(street => street.altStreets.map(altStreet => altStreet.street.id))
-                .map(addr => new Set(addr));
+            const firstStreetId = addresses[0]?.street?.id ?? null;
+            return addresses.every(addr => (addr?.street?.id ?? null) === firstStreetId);
+        }
 
-            const firstAltAddresses = addresses[0];
-            return addresses
-                .every(address => address.size === firstAltAddresses.size && Array.from(address).every(value => firstAltAddresses.has(value)));
+        function areAltStreetsEqual(addresses) {
+            if ((addresses?.length ?? 0) <= 1) {
+                return true;
+            }
+            const getAltIds = addr => {
+                return (addr?.altStreets ?? [])
+                    .map(alt => alt?.street?.id)
+                    .filter(id => id != null)
+                    .sort((a, b) => a - b);
+            };
+            const firstIds = getAltIds(addresses[0]);
+            return addresses.slice(1).every(addr => {
+                const ids = getAltIds(addr);
+                return ids.length === firstIds.length && ids.every((id, i) => id === firstIds[i]);
+            });
         }
 
         async function getOrCreateStreet(streetName, cityId) {
@@ -966,106 +1092,34 @@
             return street ?? sdk.DataModel.Streets.addStreet({ streetName, cityId });
         }
 
-        /* eslint-disable no-bitwise, no-mixed-operators */
-        function shadeColor2(color, percent) {
-            const f = parseInt(color.slice(1), 16);
-            const t = percent < 0 ? 0 : 255;
-            const p = percent < 0 ? percent * -1 : percent;
-            const R = f >> 16;
-            const G = f >> 8 & 0x00FF;
-            const B = f & 0x0000FF;
-            return `#${(0x1000000 + (Math.round((t - R) * p) + R) * 0x10000 + (Math.round((t - G) * p) + G)
-                * 0x100 + (Math.round((t - B) * p) + B)).toString(16).slice(1)}`;
-        }
-        /* eslint-enable no-bitwise, no-mixed-operators */
-
-        function buildRoadTypeButtonCss() {
-            const lines = [];
-            const useOldColors = _settings.useOldRoadColors;
-            Object.keys(roadTypeSettings).forEach(roadTypeAbbr => {
-                const roadType = roadTypeSettings[roadTypeAbbr];
-                const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
-                let output = `.cs-rt-buttons-container .cs-rt-button-${roadTypeAbbr} {background-color:${
-                    bgColor};box-shadow:0 2px ${shadeColor2(bgColor, -0.5)};border-color:${shadeColor2(bgColor, -0.15)};}`;
-                output += ` .cs-rt-buttons-container .cs-rt-button-${roadTypeAbbr}:hover {background-color:${
-                    shadeColor2(bgColor, 0.2)}}`;
-                lines.push(output);
-            });
-            return lines.join(' ');
-        }
-
         function injectCss() {
             const css = [
-                // Road type button formatting
-                '.csRoadTypeButtonsCheckBoxContainer {margin-left:15px;}',
-                '.cs-rt-buttons-container {margin-bottom:5px;height:21px;}',
-                '.cs-rt-buttons-container .cs-rt-button {font-size:11px;line-height:20px;color:black;padding:0px 4px;height:20px;'
-                + 'margin-right:2px;border-style:solid;border-width:1px;}',
-                buildRoadTypeButtonCss(),
-                '.btn.cs-rt-button:active {box-shadow:none;transform:translateY(2px)}',
-                'div .cs-rt-buttons-group {float:left; margin: 0px 5px 5px 0px;}',
-                '#sidepanel-clicksaver .controls-container {padding:0px;}',
-                '#sidepanel-clicksaver .controls-container label {white-space: normal;}',
-                '#sidepanel-clicksaver {font-size:13px;}',
-
-                // Compact moad road type button formatting.
-                '.cs-compact-button[checked="false"] {opacity: 0.65;}',
-
-                // Lock button formatting
-                '.cs-group-label {font-size: 11px; width: 100%; font-family: Poppins, sans-serif;'
-                + ' text-transform: uppercase; font-weight: 700; color: #354148; margin-bottom: 6px;}'
-            ].join(' ');
-            $(`<style type="text/css">${css}</style>`).appendTo('head');
-        }
-
-        function createSettingsDropdown(id, settingName, titleText, divCss, options, optionalAttributes) {
-            const $container = $('<div>', { class: 'controls-container' });
-            const $select = $('<select>', {
-                class: 'csSettingsControl',
-                id,
-                // TODO css
-                style: 'font-size: 12px; border-color: #cbcbcb;border-radius: 10px; white-space: nowrap; width: 100%; text-overflow: ellipsis;',
-                'data-setting-name': settingName
-            }).appendTo($container);
-            // TODO css
-            if (divCss) $container.css(divCss);
-            // TODO css
-            if (titleText) $container.attr({ title: titleText });
-            if (optionalAttributes) $select.attr(optionalAttributes);
-            options.forEach(option => {
-                $select.append($('<option>', {
-                    value: option.value,
-                    text: option.text
-                }));
-            });
-
-            return $container;
-        }
-
-        function createSettingsCheckbox(id, settingName, labelText, titleText, divCss, labelCss, optionalAttributes) {
-            const $container = $('<div>', { class: 'controls-container' });
-            const $input = $('<input>', {
-                type: 'checkbox',
-                class: 'csSettingsControl',
-                name: id,
-                id,
-                'data-setting-name': settingName
-            }).appendTo($container);
-            if (titleText) {
-                labelText += '*';
+                buildRoadTypePaletteCss(),
+                _settings.addCompactColors ? compactChipCss : '',
+                baseCss
+            ].join('\n');
+            let $style = $('#cs-styles');
+            if (!$style.length) {
+                $style = $('<style>', { id: 'cs-styles' }).appendTo('head');
             }
-            const $label = $('<label>', { for: id }).text(labelText).appendTo($container);
-            // TODO css
-            if (divCss) $container.css(divCss);
-            // TODO css
-            if (labelCss) $label.css(labelCss);
-            if (titleText) $container.attr({ title: titleText });
-            if (optionalAttributes) $input.attr(optionalAttributes);
-            return $container;
+            $style.text(css);
+        }
+
+        function buildRoadTypePaletteCss() {
+            const useOldColors = _settings.useOldRoadColors;
+            return Object.entries(roadTypeSettings).map(([roadTypeAbbr, roadType]) => {
+                const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
+                const isDark = (useOldColors ? roadType.svTextColor : roadType.wmeTextColor) === '#ffffff';
+                const darkVars = isDark
+                    ? ' --cs-rt-fg: #ffffff; --cs-rt-checked-border: rgba(0, 0, 0, 0.45); --cs-rt-ring-offset: -3px;'
+                    : '';
+                return `.cs-rt-button-${roadTypeAbbr}, .road-type-chip-select wz-checkable-chip[value="${roadType.id}"] {`
+                    + ` --cs-rt-bg: ${bgColor};${darkVars} }`;
+            }).join('\n');
         }
 
         async function initUserPanel() {
-            const $roadTypesDiv = $('<div>', { class: 'csRoadTypeButtonsCheckBoxContainer' });
+            const $roadTypesDiv = $('<div>', { class: 'csRoadTypeButtonsCheckBoxContainer cs-nested-group' });
             $roadTypesDiv.append(
                 createSettingsCheckbox('csUseOldRoadColorsCheckBox', 'useOldRoadColors', trans.prefs.useOldRoadColors)
             );
@@ -1073,116 +1127,104 @@
                 const roadType = roadTypeSettings[roadTypeAbbr];
                 const id = `cs${roadTypeAbbr}CheckBox`;
                 const title = I18n.t('segment.road_types')[roadType.id];
-                const $roadTypeContainer = createSettingsCheckbox(id, 'roadType', title, null, null, null, {
+                const $roadTypeContainer = createSettingsCheckbox(id, 'roadType', title, null, {
                     'data-road-type': roadTypeAbbr
                 });
                 $roadTypesDiv.append($roadTypeContainer);
                 if (['PLR', 'PR', 'RR', 'PB', 'OR'].includes(roadTypeAbbr)) { // added RR & PB by jm6087
-                    const $dropdownContainer = $('<div>', { class: 'csDropdownContainer' });
                     const options = [
                         { value: roadTypeDropdownOption.DEFAULT, text: trans.prefs.setCityToDefault },
                         { value: roadTypeDropdownOption.NONE, text: trans.prefs.setStreetCityToNone },
                         { value: roadTypeDropdownOption.CONNECTED_CITY, text: trans.prefs.setCityToConnectedSegCity }
                     ];
-                    $dropdownContainer.append(
-                        // TODO css
+                    $roadTypeContainer.append(
                         createSettingsDropdown(
                             `csSet${roadTypeAbbr}CityDropdown`,
                             `setNew${roadTypeAbbr}City`,
                             '',
-                            { paddingLeft: '20px', marginRight: '4px' },
                             options
                         )
                     );
-                    $roadTypeContainer.append($dropdownContainer);
                 }
             });
 
-            const $streetDetailDiv = $('<div>', { class: 'csAddRemoveAddressButtonCheckBoxContainer' }).append(
+            const $streetDetailDiv = $('<div>', { class: 'csAddRemoveAddressButtonCheckBoxContainer cs-nested-group' }).append(
                 createSettingsCheckbox(
                     'csRemoveStreetNameCheckBox',
                     'removeStreetName',
                     trans.prefs.showRemoveStreetNameButton,
-                    trans.prefs.removeStreetNameTooltipText,
-                    { paddingLeft: '20px' }
+                    trans.prefs.removeStreetNameTooltipText
                 ),
                 createSettingsCheckbox(
                     'csRemoveCityNameCheckBox',
                     'removeCityName',
-                    trans.prefs.showRemoveCityNameButton,
-                    '',
-                    { paddingLeft: '20px' }
+                    trans.prefs.showRemoveCityNameButton
                 )
             );
 
-            const $swapStreetDetailsDiv = $('<div>', { class: 'csAddSwapPrimaryNameCheckBoxContainer' }).append(
+            const $swapStreetDetailsDiv = $('<div>', { class: 'csAddSwapPrimaryNameCheckBoxContainer cs-nested-group' }).append(
                 createSettingsCheckbox(
                     'csSwapWholeAddressCheckBox',
                     'swapWholeAddress',
-                    trans.prefs.swapWholeAddress,
-                    '',
-                    { paddingLeft: '20px' }
+                    trans.prefs.swapWholeAddress
                 )
             );
 
             const $panel = $('<div>', { id: 'sidepanel-clicksaver' }).append(
-                $('<div>').append(
-                    // TODO css
-                    $('<div>', { style: 'margin-bottom:8px;' }).append(
-                        $('<div>', { class: 'form-group' }).append(
-                            $('<label>', { class: 'cs-group-label' }).text(trans.prefs.dropdownHelperGroup),
-                            $('<div>').append(
-                                createSettingsCheckbox(
-                                    'csRoadTypeButtonsCheckBox',
-                                    'roadButtons',
-                                    trans.prefs.roadTypeButtons
-                                )
-                            ).append($roadTypesDiv),
-                            createSettingsCheckbox(
-                                'csAddCompactColorsCheckBox',
-                                'addCompactColors',
-                                trans.prefs.addCompactColors
-                            ),
-                            createSettingsCheckbox(
-                                'csHideUncheckedRoadTypeButtonsCheckBox',
-                                'hideUncheckedRoadTypeButtons',
-                                trans.prefs.hideUncheckedRoadTypeButtons
-                            )
-                        ),
-                        $('<label>', { class: 'cs-group-label' }).text(trans.prefs.timeSaversGroup),
-                        $('<div>', { style: 'margin-bottom:8px;' }).append(
-                            createSettingsCheckbox(
-                                'csAddAltCityButtonCheckBox',
-                                'addAltCityButton',
-                                trans.prefs.showAddAltCityButton
-                            ),
-                            createSettingsCheckbox(
-                                'csAddRemoveAddressButtonCheckBox',
-                                'addRemoveAddressButton',
-                                trans.prefs.enableAddressRemovalButton,
-                                trans.prefs.addressRemovalButtonTooltipText
-                            ).append($streetDetailDiv),
-                            swapPedestrianPermitted ? createSettingsCheckbox(
-                                'csAddSwapPedestrianButtonCheckBox',
-                                'addSwapPedestrianButton',
-                                trans.prefs.showSwapDrivingWalkingButton
-                            ) : '',
-                            createSettingsCheckbox(
-                                'csAddSwapPrimaryNameCheckBox',
-                                'addSwapPrimaryNameButton',
-                                trans.prefs.showSwapStreetNamesButton
-                            ).append($swapStreetDetailsDiv)
-                        )
+                $('<div>', { class: 'cs-section' }).append(
+                    $('<div>', { class: 'cs-group-label' }).text(trans.prefs.dropdownHelperGroup),
+                    createSettingsCheckbox(
+                        'csRoadTypeButtonsCheckBox',
+                        'roadButtons',
+                        trans.prefs.roadTypeButtons
+                    ),
+                    $roadTypesDiv,
+                    createSettingsCheckbox(
+                        'csAddCompactColorsCheckBox',
+                        'addCompactColors',
+                        trans.prefs.addCompactColors
+                    ),
+                    createSettingsCheckbox(
+                        'csHideUncheckedRoadTypeButtonsCheckBox',
+                        'hideUncheckedRoadTypeButtons',
+                        trans.prefs.hideUncheckedRoadTypeButtons
                     )
+                ),
+                $('<div>', { class: 'cs-section' }).append(
+                    $('<div>', { class: 'cs-group-label' }).text(trans.prefs.timeSaversGroup),
+                    createSettingsCheckbox(
+                        'csAddAltCityButtonCheckBox',
+                        'addAltCityButton',
+                        trans.prefs.showAddAltCityButton
+                    ),
+                    createSettingsCheckbox(
+                        'csAddRemoveAddressButtonCheckBox',
+                        'addRemoveAddressButton',
+                        trans.prefs.enableAddressRemovalButton,
+                        trans.prefs.addressRemovalButtonTooltipText
+                    ),
+                    $streetDetailDiv,
+                    swapPedestrianPermitted ? createSettingsCheckbox(
+                        'csAddSwapPedestrianButtonCheckBox',
+                        'addSwapPedestrianButton',
+                        trans.prefs.showSwapDrivingWalkingButton
+                    ) : '',
+                    createSettingsCheckbox(
+                        'csAddSwapPrimaryNameCheckBox',
+                        'addSwapPrimaryNameButton',
+                        trans.prefs.showSwapStreetNamesButton
+                    ),
+                    $swapStreetDetailsDiv
                 )
             );
 
             $panel.append(
-                // TODO css
-                $('<div>', { style: 'margin-top:20px;font-size:10px;color:#999999;' }).append(
+                $('<div>', { class: 'cs-footer' }).append(
                     $('<div>').text(`v. ${argsObject.scriptVersion}${argsObject.scriptName.toLowerCase().includes('beta') ? ' beta' : ''}`),
                     $('<div>').append(
-                        $('<a>', { href: argsObject.forumUrl, target: '_blank', rel: 'noopener' }).text(trans.prefs.discussionForumLinkText)
+                        $('<a>', { href: argsObject.forumUrl, target: '_blank', rel: 'noopener' })
+                            .text(trans.prefs.discussionForumLinkText)
+                            .append($('<i>', { class: 'w-icon w-icon-external-link w-icon-xs', 'aria-hidden': 'true' }))
                     )
                 )
             );
@@ -1190,20 +1232,21 @@
             const { tabLabel, tabPane } = await sdk.Sidebar.registerScriptTab();
             $(tabLabel).text('CS');
             $(tabPane).append($panel);
-            // Decrease spacing around the tab contents.
-            $(tabPane).parent().css({ 'padding-top': '0px', 'padding-left': '8px' });
 
-            // Add change events
-            // Simple checkbox hierarchy
-            setupCheckboxChangeHandler('#csRoadTypeButtonsCheckBox', '.csRoadTypeButtonsCheckBoxContainer');
-            setupCheckboxChangeHandler('#csAddRemoveAddressButtonCheckBox', '.csAddRemoveAddressButtonCheckBoxContainer');
-            setupCheckboxChangeHandler('#csAddSwapPrimaryNameCheckBox', '.csAddSwapPrimaryNameCheckBoxContainer');
+            const nestedContainers = {
+                csRoadTypeButtonsCheckBox: '.csRoadTypeButtonsCheckBoxContainer',
+                csAddRemoveAddressButtonCheckBox: '.csAddRemoveAddressButtonCheckBoxContainer',
+                csAddSwapPrimaryNameCheckBox: '.csAddSwapPrimaryNameCheckBoxContainer'
+            };
 
-            $('.csSettingsControl').change(function onSettingsCheckChanged() {
+            $('.csSettingsControl').on('change', function onSettingsCheckChanged() {
                 const { checked } = this;
                 const $this = $(this);
                 const settingName = $this.data('setting-name');
                 $this.siblings('.csDropdownContainer').toggle(checked);
+                if (nestedContainers[this.id]) {
+                    $(nestedContainers[this.id]).toggle(checked);
+                }
 
                 if (settingName === 'roadType') {
                     const roadType = $this.data('road-type');
@@ -1219,25 +1262,72 @@
                 } else {
                     _settings[settingName] = checked;
                 }
+
+                if (settingName === 'useOldRoadColors' || settingName === 'addCompactColors') {
+                    injectCss();
+                }
+                if (this.tagName !== 'SELECT') {
+                    errorHandler(updateControls);
+                }
                 errorHandler(saveSettingsToStorage);
             });
         }
 
-        function setupCheckboxChangeHandler(checkboxSelector, containerSelector) {
-            $(checkboxSelector).change(function() {
-                $(containerSelector).toggle(this.checked);
-                errorHandler(saveSettingsToStorage);
+        function createSettingsCheckbox(id, settingName, labelText, titleText, optionalAttributes) {
+            const $container = $('<div>', { class: 'cs-control' });
+            const $input = $('<input>', {
+                type: 'checkbox',
+                class: 'csSettingsControl',
+                name: id,
+                id,
+                'data-setting-name': settingName
+            }).appendTo($container);
+            if (titleText) {
+                labelText += '*';
+            }
+            $('<label>', { for: id }).text(labelText).appendTo($container);
+            if (titleText) {
+                $container.attr({ title: titleText });
+            }
+            if (optionalAttributes) {
+                $input.attr(optionalAttributes);
+            }
+            return $container;
+        }
+
+        function createSettingsDropdown(id, settingName, titleText, options, optionalAttributes) {
+            const $container = $('<div>', { class: 'csDropdownContainer' });
+            const $select = $('<select>', {
+                class: 'csSettingsControl',
+                id,
+                'data-setting-name': settingName
+            }).appendTo($container);
+            if (titleText) {
+                $container.attr({ title: titleText });
+            }
+            if (optionalAttributes) {
+                $select.attr(optionalAttributes);
+            }
+            options.forEach(option => {
+                $select.append($('<option>', {
+                    value: option.value,
+                    text: option.text
+                }));
             });
+
+            return $container;
         }
 
         async function updateControls() {
-            if ($(roadTypeDropdownSelector).length > 0) {
-                if (isChecked('csRoadTypeButtonsCheckBox')) await addRoadTypeButtons();
-            }
-            await addCompactRoadTypeColors();
-            if (swapPedestrianPermitted && isChecked('csAddSwapPedestrianButtonCheckBox')) {
-                await addSwapPedestrianButton();
-            }
+            addCompactRoadTypeChangeEvents();
+            addCompactRoadTypeColors();
+            await Promise.all([
+                updateAddressButtons(),
+                addRoadTypeButtons(),
+                addSwapPedestrianButton(),
+                addSwapPrimaryNameButton(),
+                hideUncheckedRoadTypeButtons()
+            ]);
             // if ($(PARKING_SPACES_DROPDOWN_SELECTOR).length > 0 && isChecked('csParkingSpacesButtonsCheckBox')) {
             //     addParkingSpacesButtons(); // TODO - add option setting
             // }
@@ -1333,11 +1423,15 @@
 
         /**
          * This event handler is needed in the following scenarios:
-         * 1. When the user changes the selected compact road type chip to adjust its styling.
+         * 1. When the user changes the selected compact road type chip to adjust its styling/visibility.
          * 2. When the swap alternative name button is clicked.
          */
         function onSegmentsChanged() {
-            return Promise.all([addCompactRoadTypeColors(), addSwapPrimaryNameButton()]);
+            addCompactRoadTypeColors();
+            return Promise.all([
+                addSwapPrimaryNameButton(),
+                hideUncheckedRoadTypeButtons()
+            ]);
         }
 
         async function onCopyCoordinatesShortcut() {
@@ -1372,32 +1466,46 @@
             });
         }
 
-        async function hideUncheckedRoadTypeButtons() {
-            const selection = await getSelectedSegments();
-            if (!selection) {
-                return;
+        const hideUncheckedRoadTypeButtons = latestAsync(
+            async () => {
+                if (!document.querySelector(roadTypeChipSelector)) {
+                    return null;
+                }
+                if (!isChecked('csHideUncheckedRoadTypeButtonsCheckBox')) {
+                    return { hide: false, checkedRoadTypes: null };
+                }
+
+                const selection = await getSelectedSegments();
+                if (!selection?.length) {
+                    return null;
+                }
+                const selectedRoadTypes = (await getSegments(selection))
+                    .map(segment => segment.roadType);
+
+                const checkedRoadTypes = new Set(
+                    _settings.roadTypeButtons
+                        .map(roadType => roadTypeSettings[roadType].id)
+                        .concat(selectedRoadTypes)
+                );
+                return { hide: true, checkedRoadTypes };
+            },
+            ({ hide, checkedRoadTypes }) => {
+                // eslint-disable-next-line func-names
+                $('wz-chip-select.road-type-chip-select wz-checkable-chip').each(function() {
+                    const $chipItem = $(this.closest('wz-tooltip') ?? this);
+                    if (!hide) {
+                        $chipItem.removeClass('cs-hidden-chip');
+                        return;
+                    }
+                    const buttonValue = this.value;
+                    if (buttonValue === 'MIXED') {
+                        $chipItem.removeClass('cs-hidden-chip');
+                        return;
+                    }
+                    $chipItem.toggleClass('cs-hidden-chip', !checkedRoadTypes.has(Number(buttonValue)));
+                });
             }
-            const selectedRoadTypes = (await getSegments(selection))
-                .map(segment => segment.roadType);
-
-            const checkedRoadTypes = new Set(
-                _settings.roadTypeButtons
-                    .map(roadType => roadTypeSettings[roadType])
-                    .map(setting => setting.id)
-                    .concat(selectedRoadTypes)
-            );
-
-            // eslint-disable-next-line func-names
-            $('wz-chip-select.road-type-chip-select wz-checkable-chip').each(function() {
-                const buttonValue = this.value;
-                if (buttonValue === 'MIXED') {
-                    return;
-                }
-                if (!checkedRoadTypes.has(buttonValue)) {
-                    $(this).parent().parent().remove();
-                }
-            });
-        }
+        );
 
         async function init() {
             logDebug('Initializing...');
@@ -1417,65 +1525,78 @@
                 eventHandler: () => errorHandler(updateControls)
             });
 
+            const matchesOrContains = (node, selector) => {
+                return node.matches(selector) || Boolean(node.querySelector(selector));
+            };
+
             // check for changes in the edit-panel
             const observer = new MutationObserver(mutations => errorHandler(async () => {
-                for (const mutation of mutations) {
-                    for (let i = 0; i < mutation.addedNodes.length; i++) {
-                        const addedNode = mutation.addedNodes[i];
+                let hasDropdown = false;
+                let hasChips = false;
+                let hasAddressEdit = false;
+                let hasAltStreets = false;
 
-                        if (addedNode.nodeType === Node.ELEMENT_NODE) {
-                            // Checks to identify if this is a segment in regular display mode.
-                            if (addedNode.querySelector(roadTypeDropdownSelector)) {
-                                if (isChecked('csRoadTypeButtonsCheckBox')) await addRoadTypeButtons();
-                                if (swapPedestrianPermitted && isChecked('csAddSwapPedestrianButtonCheckBox')) {
-                                    await addSwapPedestrianButton();
-                                }
-                            }
-                            // Checks to identify if this is a segment in compact display mode.
-                            if (addedNode.querySelector(roadTypeChipSelector)) {
-                                if (isChecked('csRoadTypeButtonsCheckBox')) {
-                                    addCompactRoadTypeChangeEvents();
-                                }
-                                if (swapPedestrianPermitted && isChecked('csAddSwapPedestrianButtonCheckBox')) {
-                                    await addSwapPedestrianButton();
-                                }
-                                if (isChecked('csHideUncheckedRoadTypeButtonsCheckBox')) {
-                                    await hideUncheckedRoadTypeButtons();
-                                }
-                            }
-                            // if (addedNode.querySelector(PARKING_SPACES_DROPDOWN_SELECTOR) && isChecked('csParkingSpacesButtonsCheckBox')) {
-                            //     addParkingSpacesButtons();
-                            // }
-                            // if (addedNode.querySelector(PARKING_COST_DROPDOWN_SELECTOR)
-                            //     && isChecked('csParkingCostButtonsCheckBox')) {
-                            //     addParkingCostButtons();
-                            // }
-                            if (addedNode.querySelector('.side-panel-section')
-                                && (isChecked('csAddAltCityButtonCheckBox') || isChecked('csAddRemoveAddressButtonCheckBox'))) {
-                                const $addressButtonContainer = createSharedAddressButtonContainer();
-                                if (isChecked('csAddRemoveAddressButtonCheckBox')) {
-                                    await addRemoveAddressButton($addressButtonContainer);
-                                }
-                                if (isChecked('csAddAltCityButtonCheckBox')) {
-                                    await addAddAltCityButton($addressButtonContainer);
-                                }
-                            }
-                            if (addedNode.querySelector('.alt-streets') && isChecked('csAddSwapPrimaryNameCheckBox')) {
-                                // Cancel button doesn't change the datamodel so re-add the swap arrow on cancel click
-                                // eslint-disable-next-line func-names
-                                addedNode.addEventListener('click', event => {
-                                    if (event.target.classList.contains('alt-address-cancel-button')) {
-                                        errorHandler(addSwapPrimaryNameButton);
-                                    }
-                                });
-                                await addSwapPrimaryNameButton();
-                            }
+                for (const mutation of mutations) {
+                    for (const addedNode of mutation.addedNodes) {
+                        if (addedNode.nodeType !== Node.ELEMENT_NODE) {
+                            continue;
+                        }
+                        // Checks to identify if this is a segment in regular display mode.
+                        if (!hasDropdown && matchesOrContains(addedNode, roadTypeDropdownSelector)) {
+                            hasDropdown = true;
+                        }
+                        // Checks to identify if this is a segment in compact display mode.
+                        if (!hasChips && matchesOrContains(addedNode, roadTypeChipSelector)) {
+                            hasChips = true;
+                        }
+                        // if (addedNode.querySelector(PARKING_SPACES_DROPDOWN_SELECTOR) && isChecked('csParkingSpacesButtonsCheckBox')) {
+                        //     addParkingSpacesButtons();
+                        // }
+                        // if (addedNode.querySelector(PARKING_COST_DROPDOWN_SELECTOR)
+                        //     && isChecked('csParkingCostButtonsCheckBox')) {
+                        //     addParkingCostButtons();
+                        // }
+                        if (!hasAddressEdit && matchesOrContains(addedNode, 'div.address-edit')) {
+                            hasAddressEdit = true;
+                        }
+                        if (!hasAltStreets && matchesOrContains(addedNode, '.alt-streets, span.alt-street-preview')) {
+                            hasAltStreets = true;
                         }
                     }
                 }
+
+                const tasks = [];
+                if (hasDropdown) {
+                    tasks.push(addRoadTypeButtons());
+                }
+                if (hasChips) {
+                    $('#csRoadTypeButtonsContainer').remove();
+                    addCompactRoadTypeChangeEvents();
+                    addCompactRoadTypeColors();
+                    tasks.push(hideUncheckedRoadTypeButtons());
+                }
+                if (hasDropdown || hasChips) {
+                    tasks.push(addSwapPedestrianButton());
+                }
+                if (hasAddressEdit) {
+                    tasks.push(updateAddressButtons());
+                }
+                if (hasAltStreets) {
+                    tasks.push(addSwapPrimaryNameButton());
+                }
+                if (tasks.length > 0) {
+                    await Promise.all(tasks);
+                }
             }));
 
-            observer.observe(document.getElementById('edit-panel'), { childList: true, subtree: true });
+            const editPanel = document.getElementById('edit-panel');
+            // Cancel button doesn't change the datamodel so re-add the swap arrow on cancel click
+            $(editPanel).on('click', '.alt-address-cancel-button', () => {
+                if (isChecked('csAddSwapPrimaryNameCheckBox')) {
+                    errorHandler(addSwapPrimaryNameButton);
+                }
+            });
+            observer.observe(editPanel, { childList: true, subtree: true });
             await initUserPanel();
             loadSettingsFromStorage();
             injectCss();
@@ -1490,23 +1611,298 @@
             logDebug('Initialized');
         }
 
-        function createSharedAddressButtonContainer() {
-            const $addressEdit = $('#segment-edit-general div.address-edit');
-            const $wzLabel = $addressEdit.prev('wz-label');
-            const $container = $('<div>', {
-                style: 'display: flex; gap: 0.5em; place-content: flex-end;',
-                id: 'csAddressButtonContainer'
-            });
+        const compactChipCss = `
+            /* Compact mode road type chips */
+            #segment-edit-general wz-chip-select.road-type-chip-select {
+                margin-top: 4px;
+                gap: 5px 2px;
+            }
+            .road-type-chip-select wz-checkable-chip:not([disabled]) {
+                --space-always-xs: 5px;
+                border-radius: 9999px;
+            }
+            .road-type-chip-select wz-checkable-chip[value]:not([value="MIXED"]):not([disabled]) {
+                --wz-chip-background-color: var(--cs-rt-bg);
+                --wz-chip-color: var(--cs-rt-fg, #000000);
+                --wz-chip-border-color: rgba(0, 0, 0, 0.25);
+                --wz-chip-hover-background-color: color-mix(in srgb, var(--cs-rt-bg) 90%, #000);
+                --wz-chip-hover-border-color: rgba(0, 0, 0, 0.4);
+                --wz-chip-active-background-color: var(--cs-rt-bg);
+                --wz-chip-active-border-color: var(--cs-rt-fg, #000000);
+                --wz-chip-focus-border-color: var(--cs-rt-fg, #000000);
+                --wz-chip-checked-background-color: var(--cs-rt-bg);
+                --wz-chip-checked-color: var(--cs-rt-fg, #000000);
+                --wz-chip-checked-border-color: var(--cs-rt-checked-border, #000000);
+            }
+            .road-type-chip-select wz-checkable-chip[value]:not([value="MIXED"])[checked]:not([checked="false"]):not([disabled]) {
+                outline: 2px solid var(--cs-rt-fg, #000000);
+                outline-offset: var(--cs-rt-ring-offset, -2px);
+            }
+            .road-type-chip-select wz-checkable-chip:focus-visible {
+                box-shadow: 0 0 0 2px var(--background_default, #ffffff), 0 0 0 4px var(--primary_variant, #0075e3);
+            }
+            .road-type-chip-select wz-checkable-chip:not([checked]):focus-visible,
+            .road-type-chip-select wz-checkable-chip[checked="false"]:focus-visible {
+                outline: none;
+            }
+            .road-type-chip-select .cs-chip-wrapper {
+                position: relative;
+                display: inline-flex;
+            }
+            .road-type-chip-select .cs-chip-check-badge {
+                position: absolute;
+                top: -4px;
+                inset-inline-end: -3px;
+                width: 13px;
+                height: 13px;
+                border-radius: 50%;
+                background: var(--content_default, #202124);
+                color: var(--background_default, #ffffff);
+                border: 1.5px solid var(--background_default, #ffffff);
+                display: none;
+                align-items: center;
+                justify-content: center;
+                font-size: 10px;
+                line-height: 1;
+                pointer-events: none;
+                z-index: 2;
+            }
+            .road-type-chip-select .cs-chip-check-badge .w-icon {
+                transform: scale(0.75);
+            }
+            .road-type-chip-select .cs-chip-wrapper:has(> wz-checkable-chip[checked]:not([checked="false"])) > .cs-chip-check-badge {
+                display: inline-flex;
+            }
+        `;
 
-            if ($wzLabel.css('display') === 'none') {
-                $container.css('padding-bottom', '4px');
-            } else {
-                $container.append($wzLabel);
+        const baseCss = `
+            /* Shared custom button primitives */
+            .cs-rt-button,
+            #csBtnSwapPedestrianRoadType,
+            .cs-swap-primary-name-btn {
+                appearance: none;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                line-height: 1;
+                border-radius: 4px;
+                cursor: pointer;
             }
 
-            $addressEdit.before($container);
-            return $container;
-        }
+            /* Road type buttons (Regular mode) */
+            .cs-rt-buttons-container {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 5px 6px;
+                margin-bottom: 6px;
+            }
+            .cs-rt-buttons-group {
+                display: inline-flex;
+                flex-wrap: wrap;
+                gap: 3px;
+            }
+            .cs-rt-buttons-group:empty {
+                display: none;
+            }
+            .cs-rt-button {
+                height: 21px;
+                padding: 0 5px;
+                font-size: 11px;
+                font-weight: 600;
+                background-color: var(--cs-rt-bg);
+                color: var(--cs-rt-fg, #000000);
+                border: 1px solid color-mix(in srgb, var(--cs-rt-bg) 85%, #000);
+                box-shadow: 0 2px color-mix(in srgb, var(--cs-rt-bg) 50%, #000);
+                user-select: none;
+                transition: background-color 0.12s ease, transform 0.08s ease;
+            }
+            .cs-rt-button:hover {
+                background-color: color-mix(in srgb, var(--cs-rt-bg) 90%, #000);
+            }
+            .cs-rt-button:active {
+                box-shadow: none;
+                transform: translateY(2px);
+            }
+
+            /* Swap Driving <-> Walking button */
+            #segment-edit-general div.road-type-control {
+                position: relative;
+            }
+            .cs-swap-ped-container {
+                position: absolute;
+                top: -2px;
+                inset-inline-end: 0;
+            }
+            #csBtnSwapPedestrianRoadType {
+                gap: 3px;
+                height: 20px;
+                padding: 0 4px;
+                font-size: 17px;
+                border: none;
+                background: transparent;
+                color: var(--content_default, #202124);
+                transition: background-color 0.15s ease;
+            }
+            #csBtnSwapPedestrianRoadType:hover {
+                background-color: var(--surface_variant, rgba(0, 0, 0, 0.06));
+            }
+            .cs-swap-ped-arrow {
+                color: var(--alarming_variant, #e42828);
+            }
+
+            /* Swap Primary/Alt Street Name button */
+            .cs-swap-primary-name-btn {
+                min-width: 24px;
+                min-height: 24px;
+            }
+            #edit-panel .alt-street-preview.disabled .cs-swap-primary-name-btn {
+                cursor: pointer;
+                opacity: 1;
+            }
+
+            /* Shared Address action buttons container */
+            #csAddressButtonContainer {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                gap: 0.5em;
+            }
+            #csAddressButtonContainer.cs-address-btn-container--compact {
+                padding-bottom: 4px;
+            }
+            #csAddressButtonContainer > wz-label {
+                margin-inline-end: auto;
+            }
+
+            /* Non-destructive compact road type chip hiding */
+            .cs-hidden-chip {
+                display: none !important;
+            }
+
+            #sidepanel-clicksaver .cs-control input[type="checkbox"]:focus:not(:focus-visible) {
+                outline: none;
+            }
+            .cs-rt-button:focus-visible,
+            #csBtnSwapPedestrianRoadType:focus-visible,
+            .cs-swap-primary-name-btn:focus-visible,
+            #sidepanel-clicksaver .cs-control input[type="checkbox"]:focus-visible,
+            #sidepanel-clicksaver select.csSettingsControl:focus-visible {
+                outline: 2px solid var(--primary_variant, #0075e3);
+                outline-offset: 2px;
+            }
+
+            /* Sidepanel settings tab */
+            #sidepanel-clicksaver {
+                font-size: 13px;
+                color: var(--content_default, #202124);
+            }
+            #sidepanel-clicksaver .cs-section {
+                margin-bottom: 12px;
+            }
+            #sidepanel-clicksaver .cs-section:last-of-type {
+                margin-bottom: 0;
+            }
+            #sidepanel-clicksaver .cs-group-label {
+                font-size: 11px;
+                text-transform: uppercase;
+                font-weight: 700;
+                letter-spacing: 0.04em;
+                color: var(--content_p1, #3c4043);
+                margin-bottom: 5px;
+            }
+            #sidepanel-clicksaver .cs-control {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: flex-start;
+                gap: 2px 7px;
+                margin-bottom: 3px;
+            }
+            #sidepanel-clicksaver .cs-control input[type="checkbox"] {
+                appearance: none;
+                width: 14px;
+                height: 14px;
+                margin: 2px 0 0;
+                flex: 0 0 auto;
+                border: 2px solid var(--hairline_strong, #90959c);
+                border-radius: 3px;
+                display: inline-grid;
+                place-content: center;
+                cursor: pointer;
+                transition: background-color 0.12s ease, border-color 0.12s ease;
+            }
+            #sidepanel-clicksaver .cs-control input[type="checkbox"]:hover,
+            #sidepanel-clicksaver .cs-control:has(> label:hover) > input[type="checkbox"] {
+                border-color: var(--primary_variant, #0075e3);
+            }
+            #sidepanel-clicksaver .cs-control input[type="checkbox"]:checked {
+                background-color: var(--primary_variant, #0075e3);
+                border-color: var(--primary_variant, #0075e3);
+            }
+            #sidepanel-clicksaver .cs-control input[type="checkbox"]:checked::after {
+                content: "";
+                width: 4px;
+                height: 8px;
+                border: solid var(--on_primary, #ffffff);
+                border-width: 0 2px 2px 0;
+                transform: translateY(-1px) rotate(42deg);
+            }
+            #sidepanel-clicksaver .cs-control label {
+                flex: 1 1 0;
+                min-width: 0;
+                margin: 0;
+                font-weight: normal;
+                line-height: 1.3;
+                cursor: pointer;
+            }
+            #sidepanel-clicksaver .cs-nested-group {
+                margin-inline-start: 21px;
+            }
+            #sidepanel-clicksaver .csDropdownContainer {
+                flex: 0 0 100%;
+                padding-inline-start: 21px;
+                margin: 2px 0 4px;
+            }
+            #sidepanel-clicksaver select.csSettingsControl {
+                font-size: 12px;
+                height: 25px;
+                padding: 2px 6px;
+                background-color: var(--background_variant, #f2f4f7);
+                color: var(--content_default, #202124);
+                border: 1px solid var(--hairline, #d5d7db);
+                border-radius: 6px;
+                width: 100%;
+                text-overflow: ellipsis;
+                cursor: pointer;
+            }
+            #sidepanel-clicksaver select.csSettingsControl:hover {
+                border-color: var(--hairline_strong, #90959c);
+            }
+            #sidepanel-clicksaver select.csSettingsControl option {
+                background-color: var(--background_default, #ffffff);
+                color: var(--content_default, #202124);
+            }
+            #sidepanel-clicksaver .cs-footer {
+                margin-top: 12px;
+                padding-top: 6px;
+                border-top: 1px solid var(--hairline, #d5d7db);
+                font-size: 11px;
+                color: var(--content_p3, #72767d);
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+            }
+            #sidepanel-clicksaver .cs-footer a {
+                color: var(--primary_variant, #0075e3);
+                text-decoration: none;
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                width: fit-content;
+            }
+            #sidepanel-clicksaver .cs-footer a:hover {
+                text-decoration: underline;
+            }
+        `;
 
         function skipLoginDialog(tries = 0) {
             if (sdk || tries === 1000) return;
