@@ -37,7 +37,6 @@
     const translationsUrl = 'https://sheets.googleapis.com/v4/spreadsheets/1ZlE9yhNncP9iZrPzFFa-FCtYuK58wNOEcmKqng4sH1M/values/ClickSaver';
     const apiKey = 'YTJWNVBVRkplbUZUZVVGMFl6aFVjMjVOTW0wNU5GaG5kVE40TUZoNWJVZEhWbU5rUjNacVdtdFlWUT09';
     const DEC = s => atob(atob(s));
-    /** @type {import('wme-sdk-typings').AsyncWmeSDK} */
     let sdk;
 
     // This function is injected into the page.
