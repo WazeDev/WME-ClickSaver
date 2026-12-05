@@ -394,55 +394,6 @@
             });
         }
 
-        async function onAddAltCityButtonClick() {
-            const segmentId = (await getSelectedSegments())?.[0];
-            if (segmentId == null) {
-                return;
-            }
-            const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
-
-            $('wz-button.add-alt-street-btn').click();
-            await waitForElem('wz-autocomplete.alt-street-name');
-
-            // Set the street name field
-            let result = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
-            result.shadowElem.focus();
-            result.shadowElem.value = addr?.street?.name ?? '';
-
-            // Clear the city name field
-            result = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
-            result.shadowElem.focus();
-            result.shadowElem.value = null;
-        }
-
-        async function onRoadTypeButtonClick(roadType) {
-            const segmentIds = await getSelectedSegments() ?? [];
-            const segments = await getSegments(segmentIds);
-
-            // Temporarily remove this while bugs are worked out.
-            // WS.SDKMultiActionHack.groupActions(() => {
-            // Check for same roadType is necessary to prevent an error.
-            for (const segment of segments.filter(s => s.roadType !== roadType)) {
-                await sdk.DataModel.Segments.updateSegment({ segmentId: segment.id, roadType });
-            }
-
-            if (_settings.roadTypeButtons.map(rtb => roadTypeSettings[rtb].id).includes(roadType)) {
-                const roadTypeSettingsMap = {
-                    [roadTypeSettings.PLR.id]: _settings.setNewPLRCity,
-                    [roadTypeSettings.PR.id]: _settings.setNewPRCity,
-                    [roadTypeSettings.RR.id]: _settings.setNewRRCity,
-                    [roadTypeSettings.PB.id]: _settings.setNewPBCity,
-                    [roadTypeSettings.OR.id]: _settings.setNewORCity
-                };
-                const setting = roadTypeSettingsMap[roadType];
-
-                if (!setting || setting === roadTypeDropdownOption.DEFAULT) {
-                    return;
-                }
-                await setStreetAndCity(setting === roadTypeDropdownOption.CONNECTED_CITY, segmentIds);
-            }
-        }
-
         const addRoadTypeButtons = latestAsync(
             async () => {
                 if (!$(roadTypeDropdownSelector).length || !isChecked('csRoadTypeButtonsCheckBox')) {
@@ -507,6 +458,34 @@
                 $dropDown.before($container);
             }
         );
+
+        async function onRoadTypeButtonClick(roadType) {
+            const segmentIds = await getSelectedSegments() ?? [];
+            const segments = await getSegments(segmentIds);
+
+            // Temporarily remove this while bugs are worked out.
+            // WS.SDKMultiActionHack.groupActions(() => {
+            // Check for same roadType is necessary to prevent an error.
+            for (const segment of segments.filter(s => s.roadType !== roadType)) {
+                await sdk.DataModel.Segments.updateSegment({ segmentId: segment.id, roadType });
+            }
+
+            if (_settings.roadTypeButtons.map(rtb => roadTypeSettings[rtb].id).includes(roadType)) {
+                const roadTypeSettingsMap = {
+                    [roadTypeSettings.PLR.id]: _settings.setNewPLRCity,
+                    [roadTypeSettings.PR.id]: _settings.setNewPRCity,
+                    [roadTypeSettings.RR.id]: _settings.setNewRRCity,
+                    [roadTypeSettings.PB.id]: _settings.setNewPBCity,
+                    [roadTypeSettings.OR.id]: _settings.setNewORCity
+                };
+                const setting = roadTypeSettingsMap[roadType];
+
+                if (!setting || setting === roadTypeDropdownOption.DEFAULT) {
+                    return;
+                }
+                await setStreetAndCity(setting === roadTypeDropdownOption.CONNECTED_CITY, segmentIds);
+            }
+        }
 
         // Function to add an event listener to the chip select for the road type in compact mode
         function addCompactRoadTypeChangeEvents() {
@@ -776,6 +755,76 @@
             // });
         }
 
+        const updateAddressButtons = latestAsync(
+            async () => {
+                if (!$(addressEditSelector).length) {
+                    return null;
+                }
+                const showRemove = isChecked('csAddRemoveAddressButtonCheckBox')
+                    && (isChecked('csRemoveStreetNameCheckBox') || isChecked('csRemoveCityNameCheckBox'));
+                const showAltCity = isChecked('csAddAltCityButtonCheckBox');
+                if (!showRemove && !showAltCity) {
+                    return { showRemove: false, showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
+                }
+
+                const [hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
+                    showRemove ? segmentWithStreetNameHasHouseNumbers() : false,
+                    showAltCity ? selectedPrimaryStreetsAreEqual() : false
+                ]);
+                return { showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual };
+            },
+            ({ showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
+                const $addressEdit = $(addressEditSelector);
+                if (!$addressEdit.length) {
+                    return;
+                }
+                if (!showRemove && !showAltCity) {
+                    const $existing = $addressEdit.prev('#csAddressButtonContainer');
+                    $existing.children('.cs-address-btn').remove();
+                    if ($existing.hasClass('cs-address-btn-container--compact')) {
+                        $existing.remove();
+                    }
+                    return;
+                }
+
+                const $container = createSharedAddressButtonContainer();
+                if (showRemove) {
+                    $container.append(createRemoveAddressButton(hasHouseNumbers));
+                }
+                if (showAltCity && primaryStreetsEqual) {
+                    $container.append(createAddAltCityButton());
+                }
+            }
+        );
+
+        function createSharedAddressButtonContainer() {
+            const $addressEdit = $(addressEditSelector);
+            const $existing = $addressEdit.prev('#csAddressButtonContainer');
+            if ($existing.length) {
+                $existing.children('.cs-address-btn').remove();
+                return $existing;
+            }
+
+            const $wzLabel = $addressEdit.prev('wz-label');
+            const $container = $('<div>', { id: 'csAddressButtonContainer' });
+
+            if ($wzLabel.css('display') === 'none') {
+                $container.addClass('cs-address-btn-container--compact');
+            } else {
+                $container.append($wzLabel);
+            }
+
+            $addressEdit.before($container);
+            return $container;
+        }
+
+        function createRemoveAddressButton(hasHouseNumbers) {
+            return createAddressActionButton(getRemoveAddressButtonTranslation(), onRemoveAddressButton, {
+                disabled: hasHouseNumbers,
+                title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
+            });
+        }
+
         async function segmentWithStreetNameHasHouseNumbers() {
             const selectedSegmentIds = await getSelectedSegments();
             if (!selectedSegmentIds) {
@@ -835,6 +884,10 @@
             }
         }
 
+        function createAddAltCityButton() {
+            return createAddressActionButton(trans.addAltCityButtonText, onAddAltCityButtonClick);
+        }
+
         function createAddressActionButton(text, onClick, attrs = {}) {
             return $('<wz-button>')
                 .addClass('cs-address-btn')
@@ -847,58 +900,26 @@
                 });
         }
 
-        function createRemoveAddressButton(hasHouseNumbers) {
-            return createAddressActionButton(getRemoveAddressButtonTranslation(), onRemoveAddressButton, {
-                disabled: hasHouseNumbers,
-                title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
-            });
-        }
-
-        function createAddAltCityButton() {
-            return createAddressActionButton(trans.addAltCityButtonText, onAddAltCityButtonClick);
-        }
-
-        const updateAddressButtons = latestAsync(
-            async () => {
-                if (!$(addressEditSelector).length) {
-                    return null;
-                }
-                const showRemove = isChecked('csAddRemoveAddressButtonCheckBox')
-                    && (isChecked('csRemoveStreetNameCheckBox') || isChecked('csRemoveCityNameCheckBox'));
-                const showAltCity = isChecked('csAddAltCityButtonCheckBox');
-                if (!showRemove && !showAltCity) {
-                    return { showRemove: false, showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
-                }
-
-                const [hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
-                    showRemove ? segmentWithStreetNameHasHouseNumbers() : false,
-                    showAltCity ? selectedPrimaryStreetsAreEqual() : false
-                ]);
-                return { showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual };
-            },
-            ({ showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
-                const $addressEdit = $(addressEditSelector);
-                if (!$addressEdit.length) {
-                    return;
-                }
-                if (!showRemove && !showAltCity) {
-                    const $existing = $addressEdit.prev('#csAddressButtonContainer');
-                    $existing.children('.cs-address-btn').remove();
-                    if ($existing.hasClass('cs-address-btn-container--compact')) {
-                        $existing.remove();
-                    }
-                    return;
-                }
-
-                const $container = createSharedAddressButtonContainer();
-                if (showRemove) {
-                    $container.append(createRemoveAddressButton(hasHouseNumbers));
-                }
-                if (showAltCity && primaryStreetsEqual) {
-                    $container.append(createAddAltCityButton());
-                }
+        async function onAddAltCityButtonClick() {
+            const segmentId = (await getSelectedSegments())?.[0];
+            if (segmentId == null) {
+                return;
             }
-        );
+            const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
+
+            $('wz-button.add-alt-street-btn').click();
+            await waitForElem('wz-autocomplete.alt-street-name');
+
+            // Set the street name field
+            let result = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
+            result.shadowElem.focus();
+            result.shadowElem.value = addr?.street?.name ?? '';
+
+            // Clear the city name field
+            result = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
+            result.shadowElem.focus();
+            result.shadowElem.value = null;
+        }
 
         const MIN_SWAP_ZOOM = 16;
 
@@ -1438,6 +1459,19 @@
                 .then(segments => segments.filter(Boolean));
         }
 
+        async function selectedPrimaryStreetsAreEqual() {
+            const selection = await getSelectedSegments();
+            if (!selection) {
+                return false;
+            }
+            if (selection.length === 1) {
+                return true;
+            }
+
+            const addresses = await getAddresses(selection);
+            return arePrimaryStreetsEqual(addresses);
+        }
+
         function arePrimaryStreetsEqual(addresses) {
             if ((addresses?.length ?? 0) <= 1) {
                 return true;
@@ -1463,35 +1497,9 @@
             });
         }
 
-        async function selectedPrimaryStreetsAreEqual() {
-            const selection = await getSelectedSegments();
-            if (!selection) {
-                return false;
-            }
-            if (selection.length === 1) {
-                return true;
-            }
-
-            const addresses = await getAddresses(selection);
-            return arePrimaryStreetsEqual(addresses);
-        }
-
         async function getOrCreateStreet(streetName, cityId) {
             const street = await sdk.DataModel.Streets.getStreet({ streetName, cityId });
             return street ?? await sdk.DataModel.Streets.addStreet({ streetName, cityId });
-        }
-
-        function buildRoadTypePaletteCss() {
-            const useOldColors = _settings.useOldRoadColors;
-            return Object.entries(roadTypeSettings).map(([roadTypeAbbr, roadType]) => {
-                const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
-                const isDark = (useOldColors ? roadType.svTextColor : roadType.wmeTextColor) === '#ffffff';
-                const darkVars = isDark
-                    ? ' --cs-rt-fg: #ffffff; --cs-rt-checked-border: rgba(0, 0, 0, 0.45); --cs-rt-ring-offset: -3px;'
-                    : '';
-                return `.cs-rt-button-${roadTypeAbbr}, .road-type-chip-select wz-checkable-chip[value="${roadType.id}"] {`
-                    + ` --cs-rt-bg: ${bgColor};${darkVars} }`;
-            }).join('\n');
         }
 
         function injectCss() {
@@ -1507,49 +1515,17 @@
             $style.text(css);
         }
 
-        function createSettingsDropdown(id, settingName, titleText, options, optionalAttributes) {
-            const $container = $('<div>', { class: 'csDropdownContainer' });
-            const $select = $('<select>', {
-                class: 'csSettingsControl',
-                id,
-                'data-setting-name': settingName
-            }).appendTo($container);
-            if (titleText) {
-                $container.attr({ title: titleText });
-            }
-            if (optionalAttributes) {
-                $select.attr(optionalAttributes);
-            }
-            options.forEach(option => {
-                $select.append($('<option>', {
-                    value: option.value,
-                    text: option.text
-                }));
-            });
-
-            return $container;
-        }
-
-        function createSettingsCheckbox(id, settingName, labelText, titleText, optionalAttributes) {
-            const $container = $('<div>', { class: 'cs-control' });
-            const $input = $('<input>', {
-                type: 'checkbox',
-                class: 'csSettingsControl',
-                name: id,
-                id,
-                'data-setting-name': settingName
-            }).appendTo($container);
-            if (titleText) {
-                labelText += '*';
-            }
-            $('<label>', { for: id }).text(labelText).appendTo($container);
-            if (titleText) {
-                $container.attr({ title: titleText });
-            }
-            if (optionalAttributes) {
-                $input.attr(optionalAttributes);
-            }
-            return $container;
+        function buildRoadTypePaletteCss() {
+            const useOldColors = _settings.useOldRoadColors;
+            return Object.entries(roadTypeSettings).map(([roadTypeAbbr, roadType]) => {
+                const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
+                const isDark = (useOldColors ? roadType.svTextColor : roadType.wmeTextColor) === '#ffffff';
+                const darkVars = isDark
+                    ? ' --cs-rt-fg: #ffffff; --cs-rt-checked-border: rgba(0, 0, 0, 0.45); --cs-rt-ring-offset: -3px;'
+                    : '';
+                return `.cs-rt-button-${roadTypeAbbr}, .road-type-chip-select wz-checkable-chip[value="${roadType.id}"] {`
+                    + ` --cs-rt-bg: ${bgColor};${darkVars} }`;
+            }).join('\n');
         }
 
         async function initUserPanel() {
@@ -1705,6 +1681,51 @@
                 }
                 errorHandler(saveSettingsToStorage);
             });
+        }
+
+        function createSettingsCheckbox(id, settingName, labelText, titleText, optionalAttributes) {
+            const $container = $('<div>', { class: 'cs-control' });
+            const $input = $('<input>', {
+                type: 'checkbox',
+                class: 'csSettingsControl',
+                name: id,
+                id,
+                'data-setting-name': settingName
+            }).appendTo($container);
+            if (titleText) {
+                labelText += '*';
+            }
+            $('<label>', { for: id }).text(labelText).appendTo($container);
+            if (titleText) {
+                $container.attr({ title: titleText });
+            }
+            if (optionalAttributes) {
+                $input.attr(optionalAttributes);
+            }
+            return $container;
+        }
+
+        function createSettingsDropdown(id, settingName, titleText, options, optionalAttributes) {
+            const $container = $('<div>', { class: 'csDropdownContainer' });
+            const $select = $('<select>', {
+                class: 'csSettingsControl',
+                id,
+                'data-setting-name': settingName
+            }).appendTo($container);
+            if (titleText) {
+                $container.attr({ title: titleText });
+            }
+            if (optionalAttributes) {
+                $select.attr(optionalAttributes);
+            }
+            options.forEach(option => {
+                $select.append($('<option>', {
+                    value: option.value,
+                    text: option.text
+                }));
+            });
+
+            return $container;
         }
 
         async function updateControls() {
@@ -2000,27 +2021,6 @@
             errorHandler(updateControls); // In case of PL w/ segments selected.
 
             logDebug('Initialized');
-        }
-
-        function createSharedAddressButtonContainer() {
-            const $addressEdit = $(addressEditSelector);
-            const $existing = $addressEdit.prev('#csAddressButtonContainer');
-            if ($existing.length) {
-                $existing.children('.cs-address-btn').remove();
-                return $existing;
-            }
-
-            const $wzLabel = $addressEdit.prev('wz-label');
-            const $container = $('<div>', { id: 'csAddressButtonContainer' });
-
-            if ($wzLabel.css('display') === 'none') {
-                $container.addClass('cs-address-btn-container--compact');
-            } else {
-                $container.append($wzLabel);
-            }
-
-            $addressEdit.before($container);
-            return $container;
         }
 
         const compactChipCss = `
