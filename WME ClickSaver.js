@@ -26,9 +26,10 @@
     'use strict';
 
     const updateMessage = 'Improvements to pedestrian ↔ drivable swapping:<br>' +
-        '1. keep alt names, elevation and lock,<br>' +
-        '2. reconnect connected junctions,<br>' +
-        '3. blocked for roundabouts, junction boxes, segments with closures or segments you cannot delete.';
+        '1. supports swapping multiple selected segments at once,<br>' +
+        '2. keeps alternative names, elevation, lock and house numbers,<br>' +
+        '3. reconnects junctions,<br>' +
+        '4. blocked for roundabouts, junction boxes, closures and segments you cannot delete.';
     const scriptName = GM_info.script.name;
     const scriptVersion = GM_info.script.version;
     const downloadUrl = 'https://greasyfork.org/scripts/369629-wme-clicksaver/code/WME%20ClickSaver.user.js';
@@ -908,17 +909,14 @@
         }
 
         function getBounds(points) {
-            let minLon = Infinity;
-            let maxLon = -Infinity;
-            let minLat = Infinity;
-            let maxLat = -Infinity;
-            for (const [lon, lat] of points) {
-                if (lon < minLon) minLon = lon;
-                if (lon > maxLon) maxLon = lon;
-                if (lat < minLat) minLat = lat;
-                if (lat > maxLat) maxLat = lat;
-            }
-            return { minLon, maxLon, minLat, maxLat };
+            const lons = points.map(([lon]) => lon);
+            const lats = points.map(([, lat]) => lat);
+            return {
+                minLon: Math.min(...lons),
+                maxLon: Math.max(...lons),
+                minLat: Math.min(...lats),
+                maxLat: Math.max(...lats)
+            };
         }
 
         async function moveMapAndWait(lonLat, zoomLevel, until = null) {
@@ -960,8 +958,8 @@
                 await moveMapAndWait(lonLat, zoomLevel, until);
             }
 
-            async function fitSegment(segment) {
-                const points = segment.geometry.coordinates;
+            async function fitSegments(segments) {
+                const points = segments.flatMap(segment => segment.geometry.coordinates);
                 const extent = await sdk.Map.getMapExtent();
                 if (points.every(point => isPointInExtent(point, extent))) {
                     return;
@@ -975,15 +973,14 @@
                     (maxLat - minLat) / (top - bottom)
                 );
                 // Leave 25% breathing room so endpoint neighbor junctions also load inside the viewport.
-                const zoomStepsOut = maxRatio > 0 ? Math.max(0, Math.ceil(Math.log2(maxRatio * 1.25))) : 0;
-                const hasEndpoints = segment.fromNodeId != null || segment.toNodeId != null;
-                if (hasEndpoints && currentZoom - zoomStepsOut < MIN_SWAP_ZOOM) {
+                const targetZoom = currentZoom - Math.max(0, Math.ceil(Math.log2(maxRatio * 1.25)));
+                const hasEndpoints = segments.some(segment => segment.fromNodeId != null || segment.toNodeId != null);
+                if (hasEndpoints && targetZoom < MIN_SWAP_ZOOM) {
                     return;
                 }
 
                 const targetCenter = { lon: (minLon + maxLon) / 2, lat: (minLat + maxLat) / 2 };
-                const targetZoom = Math.max(MIN_SWAP_ZOOM, currentZoom - zoomStepsOut);
-                await move(targetCenter, targetZoom, currentZoom);
+                await move(targetCenter, Math.max(MIN_SWAP_ZOOM, targetZoom), currentZoom);
             }
 
             async function loadAt(point, until) {
@@ -1002,7 +999,15 @@
                 }
             }
 
-            return { fitSegment, loadAt, restore };
+            return { fitSegments, loadAt, restore };
+        }
+
+        function isSameRoadCategory(segments) {
+            if (!segments.length) {
+                return false;
+            }
+            const firstIsPedestrian = isPedestrianTypeSegment(segments[0]);
+            return segments.every(segment => isPedestrianTypeSegment(segment) === firstIsPedestrian);
         }
 
         async function confirmPedestrianSwap() {
@@ -1015,57 +1020,83 @@
             return confirm(trans.swapSegmentTypeWarning);
         }
 
-        async function validateSegmentForSwap(segment) {
+        async function validateSegmentForSwap(segment, junctionBoxSegmentIds, pathSegmentIds) {
             if (segment.junctionId != null) {
                 return 'Cannot swap a roundabout segment.';
             }
             if (segment.hasClosures) {
                 return 'Cannot swap a segment with active road closures.';
             }
-            // WME refuses to delete a segment that a junction box uses. Segments inside a junction box
-            // have no junction box turns, so check them separately. Paths cannot be detected here,
-            // so replaceSegment reports them when the delete fails.
-            const [isInJunctionBox, turnsFrom, turnsTo, canDelete] = await Promise.all([
-                sdk.DataModel.Segments.isContainedInBigJunction({ segmentId: segment.id }),
-                sdk.DataModel.Turns.getTurnsFromSegment({ segmentId: segment.id }),
-                sdk.DataModel.Turns.getTurnsToSegment({ segmentId: segment.id }),
-                sdk.DataModel.Segments.hasPermissions({ segmentId: segment.id, permission: 'DELETE' })
-            ]);
-            if (isInJunctionBox
-                || turnsFrom.some(turn => turn.isJunctionBoxTurn)
-                || turnsTo.some(turn => turn.isJunctionBoxTurn)) {
+            if (pathSegmentIds.has(segment.id)) {
+                return 'Cannot swap a segment that is part of a path.';
+            }
+            if (junctionBoxSegmentIds.has(segment.id)
+                || await sdk.DataModel.Segments.isContainedInBigJunction({ segmentId: segment.id })) {
                 return 'Cannot swap a segment that is part of a junction box.';
             }
+            const canDelete = await sdk.DataModel.Segments.hasPermissions({
+                segmentId: segment.id,
+                permission: 'DELETE'
+            });
             if (!canDelete) {
                 return 'You do not have permission to delete this segment.';
             }
             return null;
         }
 
-        async function captureSegmentSnapshot(segment, loadAt) {
-            const { id, geometry, fromNodeId, toNodeId, hasHouseNumbers } = segment;
-            const houseNumbers = id > 0 && hasHouseNumbers
-                ? await sdk.DataModel.HouseNumbers.fetchHouseNumbers({ segmentIds: [id] })
-                : [];
+        async function validateSegmentsForSwap(segments) {
+            if (!isSameRoadCategory(segments)) {
+                return 'Cannot swap a mixed selection of driving and pedestrian segments.';
+            }
+            const junctionBoxSegmentIds = new Set();
+            const pathSegmentIds = new Set();
+            for (const turn of await sdk.DataModel.Turns.getAll()) {
+                if (turn.isJunctionBoxTurn) {
+                    junctionBoxSegmentIds.add(turn.fromSegmentId);
+                    junctionBoxSegmentIds.add(turn.toSegmentId);
+                }
+                if (turn.isPathTurn) {
+                    pathSegmentIds.add(turn.fromSegmentId);
+                    pathSegmentIds.add(turn.toSegmentId);
+                    for (const segId of turn.segmentPath ?? []) {
+                        pathSegmentIds.add(segId);
+                    }
+                }
+            }
+            for (const segment of segments) {
+                const error = await validateSegmentForSwap(segment, junctionBoxSegmentIds, pathSegmentIds);
+                if (error) {
+                    return error;
+                }
+            }
+            return null;
+        }
 
-            const endpointCandidates = [
-                { nodeId: fromNodeId, fallbackPoint: { type: 'Point', coordinates: geometry.coordinates[0] } }
-            ];
-            if (toNodeId !== fromNodeId) {
-                endpointCandidates.push({
-                    nodeId: toNodeId,
-                    fallbackPoint: { type: 'Point', coordinates: geometry.coordinates.at(-1) }
-                });
+        async function captureSwapPlan(segments, loadAt) {
+            const savedWithHnIds = segments
+                .filter(segment => segment.id > 0 && segment.hasHouseNumbers)
+                .map(segment => segment.id);
+            const allHouseNumbers = savedWithHnIds.length > 0
+                ? await sdk.DataModel.HouseNumbers.fetchHouseNumbers({ segmentIds: savedWithHnIds })
+                : [];
+            const houseNumbersBySegmentId = Map.groupBy(allHouseNumbers, houseNumber => houseNumber.segmentId);
+
+            const selectedIdSet = new Set(segments.map(segment => segment.id));
+            const endpointCandidates = new Map();
+            for (const segment of segments) {
+                const { fromNodeId, toNodeId, geometry } = segment;
+                if (fromNodeId != null && !endpointCandidates.has(fromNodeId)) {
+                    endpointCandidates.set(fromNodeId, { type: 'Point', coordinates: geometry.coordinates[0] });
+                }
+                if (toNodeId != null && !endpointCandidates.has(toNodeId)) {
+                    endpointCandidates.set(toNodeId, { type: 'Point', coordinates: geometry.coordinates.at(-1) });
+                }
             }
 
-            const endpoints = [];
+            const junctions = [];
             let unloadedNodeCount = 0;
 
-            for (const { nodeId, fallbackPoint } of endpointCandidates) {
-                if (nodeId == null) {
-                    continue;
-                }
-
+            for (const [nodeId, fallbackPoint] of endpointCandidates) {
                 let node = await sdk.DataModel.Nodes.getById({ nodeId });
                 if (!node) {
                     await loadAt(fallbackPoint, () => sdk.DataModel.Nodes.getById({ nodeId }));
@@ -1076,47 +1107,82 @@
                     continue;
                 }
 
-                const neighborIds = node.connectedSegmentIds.filter(segId => segId !== id);
-                if (neighborIds.length > 0) {
+                const selectedSegIds = node.connectedSegmentIds.filter(segId => selectedIdSet.has(segId));
+                const externalNeighborIds = node.connectedSegmentIds.filter(segId => !selectedIdSet.has(segId));
+                if (externalNeighborIds.length > 0) {
                     // Load all neighbors at this node before deleteSegment runs; modifying a partial
                     // off-screen node pins it as partial in WME and causes connectSegments to fail.
-                    await loadAt(node.geometry, async () => (await getSegments(neighborIds)).length === neighborIds.length);
-                    endpoints.push({ point: node.geometry, neighborIds });
+                    await loadAt(
+                        node.geometry,
+                        async () => (await getSegments(externalNeighborIds)).length === externalNeighborIds.length
+                    );
+                    junctions.push({ point: node.geometry, externalNeighborIds, selectedSegIds });
+                } else if (selectedSegIds.length >= 2) {
+                    junctions.push({ point: node.geometry, externalNeighborIds: [], selectedSegIds });
                 }
             }
 
-            return {
+            const snapshots = segments.map(segment => ({
                 ...segment,
-                isPedestrian: isPedestrianTypeSegment(segment),
-                houseNumbers,
-                endpoints,
-                unloadedNodeCount
-            };
+                houseNumbers: houseNumbersBySegmentId.get(segment.id) ?? []
+            }));
+
+            return { snapshots, junctions, unloadedNodeCount };
         }
 
-        async function replaceSegment(snapshot, roadType) {
-            const deleted = await errorHandler(() => sdk.DataModel.Segments.deleteSegment({ segmentId: snapshot.id }));
-            if (!deleted) {
-                return { segmentId: null, error: 'This segment cannot be deleted. It may be part of a path.' };
+        async function undoStepsCount(steps) {
+            for (let i = 0; i < steps; i += 1) {
+                if (!(await errorHandler(() => sdk.Editing.undo()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        async function replaceSegments(snapshots, roadType) {
+            let undoSteps = 0;
+
+            for (const snapshot of snapshots) {
+                const deleted = await errorHandler(() => sdk.DataModel.Segments.deleteSegment({ segmentId: snapshot.id }));
+                if (!deleted) {
+                    const baseError = 'This segment cannot be deleted.';
+                    if (undoSteps === 0) {
+                        return { idMap: null, error: baseError };
+                    }
+                    const rolledBack = await undoStepsCount(undoSteps);
+                    return {
+                        idMap: null,
+                        error: rolledBack
+                            ? `${baseError} Previous deletions were undone.`
+                            : `${baseError} Reload without saving to restore previously deleted segments.`
+                    };
+                }
+                undoSteps += 1;
             }
 
-            let segmentId = null;
-            const added = await errorHandler(async () => {
-                segmentId = await sdk.DataModel.Segments.addSegment({
-                    geometry: snapshot.geometry,
-                    roadType
+            const idMap = new Map();
+            for (const snapshot of snapshots) {
+                let segmentId = null;
+                const added = await errorHandler(async () => {
+                    segmentId = await sdk.DataModel.Segments.addSegment({
+                        geometry: snapshot.geometry,
+                        roadType
+                    });
                 });
-            });
-            if (!added) {
-                const undone = await errorHandler(() => sdk.Editing.undo());
-                return {
-                    segmentId: null,
-                    error: undone
-                        ? 'Failed to recreate segment. Deletion was undone.'
-                        : 'Segment was deleted but could not be recreated. Use Undo to restore it.'
-                };
+                if (!added) {
+                    const undone = await undoStepsCount(undoSteps);
+                    return {
+                        idMap: null,
+                        error: undone
+                            ? 'Failed to recreate segment. Deletion was undone.'
+                            : 'Segment was deleted but could not be recreated. Reload without saving to restore it.'
+                    };
+                }
+                idMap.set(snapshot.id, segmentId);
+                undoSteps += 1;
             }
-            return { segmentId, error: null };
+
+            return { idMap, error: null };
         }
 
         async function restoreAddressFromSnapshot(newSegmentId, snapshot) {
@@ -1135,7 +1201,7 @@
         async function restoreAttributesFromSnapshot(newSegmentId, snapshot) {
             const newSegment = await sdk.DataModel.Segments.getById({ segmentId: newSegmentId });
             const updates = {};
-            if (snapshot.isPedestrian && !newSegment?.isTwoWay) {
+            if (newSegment?.isDrivable && !newSegment.isTwoWay) {
                 updates.direction = 'TWO_WAY';
             }
             if (snapshot.elevationLevel && snapshot.elevationLevel !== newSegment?.elevationLevel) {
@@ -1149,25 +1215,37 @@
             }
         }
 
-        async function restoreSegmentFromSnapshot(newSegmentId, snapshot) {
-            const warnings = [];
-            if (!(await errorHandler(() => restoreAddressFromSnapshot(newSegmentId, snapshot)))) {
-                warnings.push('Could not restore the segment address.');
-            }
-            if (!(await errorHandler(() => restoreAttributesFromSnapshot(newSegmentId, snapshot)))) {
-                warnings.push('Could not restore all segment attributes (direction, elevation, or lock).');
+        async function restoreSegmentsFromSnapshots(snapshots, idMap) {
+            let hasAddressFailure = false;
+            let hasAttributeFailure = false;
+            let failedHouseNumbers = 0;
+
+            for (const snapshot of snapshots) {
+                const newSegmentId = idMap.get(snapshot.id);
+                if (!(await errorHandler(() => restoreAddressFromSnapshot(newSegmentId, snapshot)))) {
+                    hasAddressFailure = true;
+                }
+                if (!(await errorHandler(() => restoreAttributesFromSnapshot(newSegmentId, snapshot)))) {
+                    hasAttributeFailure = true;
+                }
+                for (const houseNumber of snapshot.houseNumbers) {
+                    const added = await errorHandler(() => sdk.DataModel.HouseNumbers.addHouseNumber({
+                        number: houseNumber.number,
+                        point: houseNumber.geometry,
+                        segmentId: newSegmentId
+                    }));
+                    if (!added) {
+                        failedHouseNumbers += 1;
+                    }
+                }
             }
 
-            let failedHouseNumbers = 0;
-            for (const houseNumber of snapshot.houseNumbers) {
-                const added = await errorHandler(() => sdk.DataModel.HouseNumbers.addHouseNumber({
-                    number: houseNumber.number,
-                    point: houseNumber.geometry,
-                    segmentId: newSegmentId
-                }));
-                if (!added) {
-                    failedHouseNumbers += 1;
-                }
+            const warnings = [];
+            if (hasAddressFailure) {
+                warnings.push('Could not restore the segment address.');
+            }
+            if (hasAttributeFailure) {
+                warnings.push('Could not restore all segment attributes (direction, elevation, or lock).');
             }
             if (failedHouseNumbers > 0) {
                 warnings.push(`Could not restore ${failedHouseNumbers} house number(s).`);
@@ -1175,26 +1253,42 @@
             return warnings;
         }
 
-        async function reconnectSegmentEndpoints(newSegmentId, endpoints, loadAt) {
+        async function reconnectJunctions(junctions, idMap, loadAt) {
             let failedJunctionCount = 0;
 
-            // Visit the most recently loaded endpoint first to avoid an extra pan on long segments.
-            for (const { point, neighborIds } of [...endpoints].reverse()) {
-                await loadAt(point, async () => (await getSegments(neighborIds)).length > 0);
-                const loadedNeighborIds = (await getSegments(neighborIds)).map(segment => segment.id);
-                let connected = false;
+            // Visit the most recently loaded boundary junction first to avoid an extra pan on long segments.
+            for (const { point, externalNeighborIds, selectedSegIds } of [...junctions].reverse()) {
+                const newSelectedIds = selectedSegIds.map(oldId => idMap.get(oldId));
 
-                for (const neighborId of loadedNeighborIds) {
-                    connected = await errorHandler(() => sdk.DataModel.Segments.connectSegments({
-                        segmentIds: [newSegmentId, neighborId],
-                        point
-                    }));
-                    if (connected) {
-                        break;
+                let anchors;
+                let targets;
+                if (externalNeighborIds.length > 0) {
+                    await loadAt(point, async () => (await getSegments(externalNeighborIds)).length > 0);
+                    anchors = (await getSegments(externalNeighborIds)).map(segment => segment.id);
+                    targets = newSelectedIds;
+                } else {
+                    anchors = [newSelectedIds[0]];
+                    targets = newSelectedIds.slice(1);
+                }
+
+                let allConnected = true;
+                for (const targetId of targets) {
+                    let connected = false;
+                    for (const anchorId of anchors) {
+                        connected = await errorHandler(() => sdk.DataModel.Segments.connectSegments({
+                            segmentIds: [targetId, anchorId],
+                            point
+                        }));
+                        if (connected) {
+                            break;
+                        }
+                    }
+                    if (!connected) {
+                        allConnected = false;
                     }
                 }
 
-                if (!connected) {
+                if (!allConnected) {
                     failedJunctionCount += 1;
                 }
             }
@@ -1210,8 +1304,12 @@
                 if (!swapPedestrianPermitted || !isChecked('csAddSwapPedestrianButtonCheckBox')) {
                     return { show: false };
                 }
-                const selectedSegmentsIds = await getSelectedSegments();
-                return { show: selectedSegmentsIds?.length === 1 };
+                const selectedSegmentIds = await getSelectedSegments();
+                if (!selectedSegmentIds?.length) {
+                    return { show: false };
+                }
+                const selectedSegments = await getSegments(selectedSegmentIds);
+                return { show: isSameRoadCategory(selectedSegments) };
             },
             ({ show }) => {
                 const CONTAINER_ID = 'csSwapPedestrianContainer';
@@ -1258,43 +1356,45 @@
             $swapButton.prop('disabled', true);
 
             const viewport = createSwapViewport();
-            let newSegmentId = null;
+            let newSegmentIds = [];
 
             try {
                 if (!(await confirmPedestrianSwap())) {
                     return;
                 }
 
-                const selectedSegmentId = (await getSelectedSegments())?.[0];
-                if (!selectedSegmentId) {
+                const selectedSegmentIds = await getSelectedSegments();
+                if (!selectedSegmentIds?.length) {
                     return;
                 }
 
-                const originalSegment = await sdk.DataModel.Segments.getById({ segmentId: selectedSegmentId });
-                if (!originalSegment) {
+                const originalSegments = await getSegments(selectedSegmentIds);
+                if (originalSegments.length !== selectedSegmentIds.length) {
                     return;
                 }
 
-                const validationError = await validateSegmentForSwap(originalSegment);
+                const validationError = await validateSegmentsForSwap(originalSegments);
                 if (validationError) {
                     WazeWrap.Alerts.error(argsObject.scriptName, validationError);
                     return;
                 }
 
-                await viewport.fitSegment(originalSegment);
-                const snapshot = await captureSegmentSnapshot(originalSegment, viewport.loadAt);
-                const newRoadType = snapshot.isPedestrian ? wmeRoadType.STREET : wmeRoadType.WALKING_TRAIL;
+                await viewport.fitSegments(originalSegments);
+                const plan = await captureSwapPlan(originalSegments, viewport.loadAt);
+                const newRoadType = isPedestrianTypeSegment(originalSegments[0])
+                    ? wmeRoadType.STREET
+                    : wmeRoadType.WALKING_TRAIL;
 
-                const replacement = await replaceSegment(snapshot, newRoadType);
+                const replacement = await replaceSegments(plan.snapshots, newRoadType);
                 if (replacement.error) {
                     WazeWrap.Alerts.error(argsObject.scriptName, replacement.error);
                     return;
                 }
-                newSegmentId = replacement.segmentId;
+                newSegmentIds = Array.from(replacement.idMap.values());
 
-                const warnings = await restoreSegmentFromSnapshot(newSegmentId, snapshot);
-                const failedJunctionCount = await reconnectSegmentEndpoints(newSegmentId, snapshot.endpoints, viewport.loadAt);
-                const totalFailedJunctions = snapshot.unloadedNodeCount + failedJunctionCount;
+                const warnings = await restoreSegmentsFromSnapshots(plan.snapshots, replacement.idMap);
+                const failedJunctionCount = await reconnectJunctions(plan.junctions, replacement.idMap, viewport.loadAt);
+                const totalFailedJunctions = plan.unloadedNodeCount + failedJunctionCount;
                 if (totalFailedJunctions > 0) {
                     warnings.push(`${totalFailedJunctions} junction(s) could not be automatically reconnected.`);
                 }
@@ -1304,9 +1404,11 @@
             } finally {
                 isSwappingSegments = false;
                 $swapButton.prop('disabled', false);
-                if (newSegmentId != null) {
+                if (newSegmentIds.length > 0) {
                     // Own error handling, so an error here does not replace the error from the swap.
-                    await errorHandler(() => sdk.Editing.setSelection({ selection: { ids: [newSegmentId], objectType: 'segment' } }));
+                    await errorHandler(() => sdk.Editing.setSelection({
+                        selection: { ids: newSegmentIds, objectType: 'segment' }
+                    }));
                 }
                 await errorHandler(viewport.restore);
             }
