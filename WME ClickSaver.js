@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            WME ClickSaver
 // @namespace       https://greasyfork.org/users/45389
-// @version         2026.12.03.001
+// @version         2026.12.05.001
 // @description     Various UI changes to make editing faster and easier.
 // @author          MapOMatic
 // @include         /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
@@ -25,7 +25,10 @@
 (function main() {
     'use strict';
 
-    const updateMessage = 'Icons should no longer jump around as much (especially in compact mode)';
+    const updateMessage = 'Improvements to pedestrian ↔ drivable swapping:<br>' +
+        '1. keep alt names, elevation and lock,<br>' +
+        '2. reconnect connected junctions,<br>' +
+        '3. blocked for roundabouts, junction boxes, segments with closures or segments you cannot delete.';
     const scriptName = GM_info.script.name;
     const scriptVersion = GM_info.script.version;
     const downloadUrl = 'https://greasyfork.org/scripts/369629-wme-clicksaver/code/WME%20ClickSaver.user.js';
@@ -33,6 +36,7 @@
     const translationsUrl = 'https://sheets.googleapis.com/v4/spreadsheets/1ZlE9yhNncP9iZrPzFFa-FCtYuK58wNOEcmKqng4sH1M/values/ClickSaver';
     const apiKey = 'YTJWNVBVRkplbUZUZVVGMFl6aFVjMjVOTW0wNU5GaG5kVE40TUZoNWJVZEhWbU5rUjNacVdtdFlWUT09';
     const DEC = s => atob(atob(s));
+    /** @type {import('wme-sdk-typings').AsyncWmeSDK} */
     let sdk;
 
     // This function is injected into the page.
@@ -40,6 +44,9 @@
         /* eslint-disable object-curly-newline */
         const roadTypeDropdownSelector = 'div.road-type-select, div[class*="roadTypeSelect--"]';
         const roadTypeChipSelector = 'wz-chip-select.road-type-chip-select';
+        const roadTypeChipItemSelector = `${roadTypeChipSelector} wz-checkable-chip`;
+        const addressEditSelector = '#segment-edit-general div.address-edit';
+        const roadTypeLabelSelector = '#segment-edit-general > form > div > div.road-type-control > wz-label';
         // const PARKING_SPACES_DROPDOWN_SELECTOR = 'select[name="estimatedNumberOfSpots"]';
         // const PARKING_COST_DROPDOWN_SELECTOR = 'select[name="costType"]';
         const settingsStoreName = 'clicksaver_settings';
@@ -79,7 +86,7 @@
                 showAddAltCityButton: 'Show "Add alt city" button',
                 showSwapDrivingWalkingButton: 'Show "Swap driving<->walking segment type" button',
                 // eslint-disable-next-line camelcase
-                showSwapDrivingWalkingButton_Title: 'Swap between driving-type and walking-type segments. WARNING! This will DELETE and recreate the segment. Nodes may need to be reconnected.',
+                showSwapDrivingWalkingButton_Title: 'Swap between driving-type and walking-type segments. WARNING! This will DELETE and recreate the segment.',
                 showSwapStreetNamesButton: 'Show swap primary and alternative street name button',
                 swapWholeAddress: 'Include city name when swapping street names',
                 addCompactColors: 'Add colors to compact mode road type buttons',
@@ -90,7 +97,7 @@
                 removeStreetNameTooltipText: 'If you have different cities selected and you remove the street name, the street name will display as "No common street".',
                 showRemoveCityNameButton: 'Show "Remove city" button'
             },
-            swapSegmentTypeWarning: 'This will DELETE the segment and recreate it. Any speed data will be lost, and nodes will need to be reconnected. This message will only be displayed once. Continue?',
+            swapSegmentTypeWarning: 'This will DELETE the segment and recreate it. Any speed data will be lost. This message will only be displayed once. Continue?',
             // eslint-disable-next-line camelcase
             swapSegmentTypeError_Paths: 'Paths must be removed from segment before changing between driving and pedestrian road type.',
             addAltCityButtonText: 'Add alt city',
@@ -173,9 +180,9 @@
         //     console.warn('ClickSaver:', message);
         // }
 
-        // function logError(message) {
-        //     console.error('ClickSaver:', message);
-        // }
+        function logError(message, ...args) {
+            console.error(`${argsObject.scriptName}:`, message, ...args);
+        }
 
         function isChecked(checkboxId) {
             return $(`#${checkboxId}`).is(':checked');
@@ -195,7 +202,7 @@
             try {
                 return JSON.parse(localStorage.getItem(settingsStoreName)) ?? {};
             } catch (ex) {
-                console.error(`${argsObject.scriptName}: Stored settings are corrupted. Using defaults.`, ex);
+                logError('Stored settings are corrupted. Using defaults.', ex);
                 return {};
             }
         }
@@ -283,11 +290,14 @@
             logDebug('Settings saved');
         }
 
-        function isPedestrianTypeSegment(segment) {
-            const pedRoadTypes = Object.values(roadTypeSettings)
+        const pedestrianRoadTypes = new Set(
+            Object.values(roadTypeSettings)
                 .filter(roadType => roadType.category === 'pedestrian')
-                .map(roadType => roadType.id);
-            return pedRoadTypes.includes(segment.roadType);
+                .map(roadType => roadType.id)
+        );
+
+        function isPedestrianTypeSegment(segment) {
+            return pedestrianRoadTypes.has(segment.roadType);
         }
 
         async function getConnectedSegmentIDs(segmentId) {
@@ -304,10 +314,8 @@
             while (segmentIDsToSearch.length > 0) {
                 const startSegmentID = segmentIDsToSearch.pop();
                 const connectedSegmentIDs = await getConnectedSegmentIDs(startSegmentID);
-                const connectedAddresses = await Promise.all(
-                    connectedSegmentIDs.map(id => sdk.DataModel.Segments.getAddress({ segmentId: id }))
-                );
-                const firstAddress = connectedAddresses.find(address => !address.isEmpty);
+                const connectedAddresses = await getAddresses(connectedSegmentIDs);
+                const firstAddress = connectedAddresses.find(address => address && !address.isEmpty);
                 if (firstAddress) return firstAddress;
 
                 connectedSegmentIDs.forEach(segmentID => {
@@ -385,6 +393,55 @@
             });
         }
 
+        async function onAddAltCityButtonClick() {
+            const segmentId = (await getSelectedSegments())?.[0];
+            if (segmentId == null) {
+                return;
+            }
+            const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
+
+            $('wz-button.add-alt-street-btn').click();
+            await waitForElem('wz-autocomplete.alt-street-name');
+
+            // Set the street name field
+            let result = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
+            result.shadowElem.focus();
+            result.shadowElem.value = addr?.street?.name ?? '';
+
+            // Clear the city name field
+            result = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
+            result.shadowElem.focus();
+            result.shadowElem.value = null;
+        }
+
+        async function onRoadTypeButtonClick(roadType) {
+            const segmentIds = await getSelectedSegments() ?? [];
+            const segments = await getSegments(segmentIds);
+
+            // Temporarily remove this while bugs are worked out.
+            // WS.SDKMultiActionHack.groupActions(() => {
+            // Check for same roadType is necessary to prevent an error.
+            for (const segment of segments.filter(s => s.roadType !== roadType)) {
+                await sdk.DataModel.Segments.updateSegment({ segmentId: segment.id, roadType });
+            }
+
+            if (_settings.roadTypeButtons.map(rtb => roadTypeSettings[rtb].id).includes(roadType)) {
+                const roadTypeSettingsMap = {
+                    [roadTypeSettings.PLR.id]: _settings.setNewPLRCity,
+                    [roadTypeSettings.PR.id]: _settings.setNewPRCity,
+                    [roadTypeSettings.RR.id]: _settings.setNewRRCity,
+                    [roadTypeSettings.PB.id]: _settings.setNewPBCity,
+                    [roadTypeSettings.OR.id]: _settings.setNewORCity
+                };
+                const setting = roadTypeSettingsMap[roadType];
+
+                if (!setting || setting === roadTypeDropdownOption.DEFAULT) {
+                    return;
+                }
+                await setStreetAndCity(setting === roadTypeDropdownOption.CONNECTED_CITY, segmentIds);
+            }
+        }
+
         const addRoadTypeButtons = latestAsync(
             async () => {
                 if (!$(roadTypeDropdownSelector).length || !isChecked('csRoadTypeButtonsCheckBox')) {
@@ -425,7 +482,7 @@
                 Object.keys(roadTypeSettings).forEach(roadTypeKey => {
                     if (_settings.roadTypeButtons.includes(roadTypeKey)) {
                         const roadTypeSetting = roadTypeSettings[roadTypeKey];
-                        if (!isDisabled && ((roadTypeSetting.category === 'pedestrian' && isPed) || (roadTypeSetting.category !== 'pedestrian' && !isPed))) {
+                        if (!isDisabled && (roadTypeSetting.category === 'pedestrian') === isPed) {
                             const $div = divs[roadTypeSetting.category];
                             $div.append(
                                 $('<button>', {
@@ -450,36 +507,6 @@
             }
         );
 
-        async function onRoadTypeButtonClick(roadType) {
-            const selection = await sdk.Editing.getSelection();
-
-            // Temporarily remove this while bugs are worked out.
-            // WS.SDKMultiActionHack.groupActions(() => {
-            for (const segmentId of selection?.ids ?? []) {
-                const segment = await sdk.DataModel.Segments.getById({ segmentId });
-                // Check for same roadType is necessary to prevent an error.
-                if (segment.roadType !== roadType) {
-                    await sdk.DataModel.Segments.updateSegment({ segmentId, roadType });
-                }
-            }
-
-            if (_settings.roadTypeButtons.map(rtb => roadTypeSettings[rtb].id).includes(roadType)) {
-                const roadTypeSettingsMap = {
-                    [roadTypeSettings.PLR.id]: _settings.setNewPLRCity,
-                    [roadTypeSettings.PR.id]: _settings.setNewPRCity,
-                    [roadTypeSettings.RR.id]: _settings.setNewRRCity,
-                    [roadTypeSettings.PB.id]: _settings.setNewPBCity,
-                    [roadTypeSettings.OR.id]: _settings.setNewORCity
-                };
-                const setting = roadTypeSettingsMap[roadType];
-
-                if (!setting || setting === roadTypeDropdownOption.DEFAULT) {
-                    return;
-                }
-                await setStreetAndCity(setting === roadTypeDropdownOption.CONNECTED_CITY, selection?.ids ?? []);
-            }
-        }
-
         // Function to add an event listener to the chip select for the road type in compact mode
         function addCompactRoadTypeChangeEvents() {
             const chipSelect = document.querySelector(roadTypeChipSelector);
@@ -496,7 +523,7 @@
 
         // Function to add road type colors to the chips in compact mode
         function addCompactRoadTypeColors() {
-            const chipSelect = document.querySelector('.road-type-chip-select');
+            const chipSelect = document.querySelector(roadTypeChipSelector);
             if (!chipSelect) {
                 return;
             }
@@ -629,8 +656,11 @@
                     Promise.all(selection.map(segmentId => sdk.DataModel.Segments.hasPermissions({
                         segmentId,
                         permission: 'EDIT_PROPERTIES'
-                    })))
+                    }).catch(() => false)))
                 ]);
+                if (addresses.some(addr => !addr)) {
+                    return null;
+                }
                 const primaryAddress = addresses[0];
                 if (!permissions.every(Boolean) || !primaryAddress?.street?.name || !primaryAddress?.altStreets?.length) {
                     return { primaryAddress: null };
@@ -745,76 +775,6 @@
             // });
         }
 
-        const updateAddressButtons = latestAsync(
-            async () => {
-                if (!$('#segment-edit-general div.address-edit').length) {
-                    return null;
-                }
-                const showRemove = isChecked('csAddRemoveAddressButtonCheckBox')
-                    && (isChecked('csRemoveStreetNameCheckBox') || isChecked('csRemoveCityNameCheckBox'));
-                const showAltCity = isChecked('csAddAltCityButtonCheckBox');
-                if (!showRemove && !showAltCity) {
-                    return { showRemove: false, showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
-                }
-
-                const [hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
-                    showRemove ? segmentWithStreetNameHasHouseNumbers() : false,
-                    showAltCity ? selectedPrimaryStreetsAreEqual() : false
-                ]);
-                return { showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual };
-            },
-            ({ showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
-                const $addressEdit = $('#segment-edit-general div.address-edit');
-                if (!$addressEdit.length) {
-                    return;
-                }
-                if (!showRemove && !showAltCity) {
-                    const $existing = $addressEdit.prev('#csAddressButtonContainer');
-                    $existing.children('.cs-address-btn').remove();
-                    if ($existing.hasClass('cs-address-btn-container--compact')) {
-                        $existing.remove();
-                    }
-                    return;
-                }
-
-                const $container = createSharedAddressButtonContainer();
-                if (showRemove) {
-                    $container.append(createRemoveAddressButton(hasHouseNumbers));
-                }
-                if (showAltCity && primaryStreetsEqual) {
-                    $container.append(createAddAltCityButton());
-                }
-            }
-        );
-
-        function createSharedAddressButtonContainer() {
-            const $addressEdit = $('#segment-edit-general div.address-edit');
-            const $existing = $addressEdit.prev('#csAddressButtonContainer');
-            if ($existing.length) {
-                $existing.children('.cs-address-btn').remove();
-                return $existing;
-            }
-
-            const $wzLabel = $addressEdit.prev('wz-label');
-            const $container = $('<div>', { id: 'csAddressButtonContainer' });
-
-            if ($wzLabel.css('display') === 'none') {
-                $container.addClass('cs-address-btn-container--compact');
-            } else {
-                $container.append($wzLabel);
-            }
-
-            $addressEdit.before($container);
-            return $container;
-        }
-
-        function createRemoveAddressButton(hasHouseNumbers) {
-            return createAddressActionButton(getRemoveAddressButtonTranslation(), onRemoveAddressButton, {
-                disabled: hasHouseNumbers,
-                title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
-            });
-        }
-
         async function segmentWithStreetNameHasHouseNumbers() {
             const selectedSegmentIds = await getSelectedSegments();
             if (!selectedSegmentIds) {
@@ -851,8 +811,12 @@
             const isStreetNameChecked = isChecked('csRemoveStreetNameCheckBox');
             const isCityNameChecked = isChecked('csRemoveCityNameCheckBox');
 
-            for (const segmentId of selectedSegmentIds) {
-                const address = await sdk.DataModel.Segments.getAddress({ segmentId });
+            const addresses = await getAddresses(selectedSegmentIds);
+            for (const [index, segmentId] of selectedSegmentIds.entries()) {
+                const address = addresses[index];
+                if (!address) {
+                    continue;
+                }
                 const streetName = isStreetNameChecked ? '' : address.street?.name ?? '';
                 const cityName = isCityNameChecked ? '' : address.city?.name ?? '';
 
@@ -870,15 +834,11 @@
             }
         }
 
-        function createAddAltCityButton() {
-            return createAddressActionButton(trans.addAltCityButtonText, onAddAltCityButtonClick);
-        }
-
         function createAddressActionButton(text, onClick, attrs = {}) {
             return $('<wz-button>')
                 .addClass('cs-address-btn')
                 .text(text)
-                .on('click', onClick)
+                .on('click', () => errorHandler(onClick))
                 .attr({
                     size: 'sm',
                     color: 'text',
@@ -886,27 +846,365 @@
                 });
         }
 
-        async function onAddAltCityButtonClick() {
-            const segmentId = (await sdk.Editing.getSelection()).ids[0];
-            const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
+        function createRemoveAddressButton(hasHouseNumbers) {
+            return createAddressActionButton(getRemoveAddressButtonTranslation(), onRemoveAddressButton, {
+                disabled: hasHouseNumbers,
+                title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
+            });
+        }
 
-            $('wz-button[class="add-alt-street-btn"]').click();
-            await waitForElem('wz-autocomplete.alt-street-name');
+        function createAddAltCityButton() {
+            return createAddressActionButton(trans.addAltCityButtonText, onAddAltCityButtonClick);
+        }
 
-            // Set the street name field
-            let result = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
-            result.shadowElem.focus();
-            result.shadowElem.value = addr?.street?.name ?? '';
+        const updateAddressButtons = latestAsync(
+            async () => {
+                if (!$(addressEditSelector).length) {
+                    return null;
+                }
+                const showRemove = isChecked('csAddRemoveAddressButtonCheckBox')
+                    && (isChecked('csRemoveStreetNameCheckBox') || isChecked('csRemoveCityNameCheckBox'));
+                const showAltCity = isChecked('csAddAltCityButtonCheckBox');
+                if (!showRemove && !showAltCity) {
+                    return { showRemove: false, showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
+                }
 
-            // Clear the city name field
-            result = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
-            result.shadowElem.focus();
-            result.shadowElem.value = null;
+                const [hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
+                    showRemove ? segmentWithStreetNameHasHouseNumbers() : false,
+                    showAltCity ? selectedPrimaryStreetsAreEqual() : false
+                ]);
+                return { showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual };
+            },
+            ({ showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
+                const $addressEdit = $(addressEditSelector);
+                if (!$addressEdit.length) {
+                    return;
+                }
+                if (!showRemove && !showAltCity) {
+                    const $existing = $addressEdit.prev('#csAddressButtonContainer');
+                    $existing.children('.cs-address-btn').remove();
+                    if ($existing.hasClass('cs-address-btn-container--compact')) {
+                        $existing.remove();
+                    }
+                    return;
+                }
+
+                const $container = createSharedAddressButtonContainer();
+                if (showRemove) {
+                    $container.append(createRemoveAddressButton(hasHouseNumbers));
+                }
+                if (showAltCity && primaryStreetsEqual) {
+                    $container.append(createAddAltCityButton());
+                }
+            }
+        );
+
+        const MIN_SWAP_ZOOM = 16;
+
+        function isPointInExtent([lon, lat], extent) {
+            const [left, bottom, right, top] = extent;
+            return lon >= left && lon <= right
+                && lat >= bottom && lat <= top;
+        }
+
+        function getBounds(points) {
+            let minLon = Infinity;
+            let maxLon = -Infinity;
+            let minLat = Infinity;
+            let maxLat = -Infinity;
+            for (const [lon, lat] of points) {
+                if (lon < minLon) minLon = lon;
+                if (lon > maxLon) maxLon = lon;
+                if (lat < minLat) minLat = lat;
+                if (lat > maxLat) maxLat = lat;
+            }
+            return { minLon, maxLon, minLat, maxLat };
+        }
+
+        async function moveMapAndWait(lonLat, zoomLevel, until = null) {
+            let timer;
+            let unbind;
+            try {
+                const loadPromise = new Promise(resolve => {
+                    const onDataLoaded = async () => {
+                        if (!until || await until()) {
+                            resolve();
+                        }
+                    };
+                    unbind = sdk.Events.on({
+                        eventName: 'wme-map-data-loaded',
+                        eventHandler: () => errorHandler(onDataLoaded)
+                    });
+                    // Safety fallback: WME does not fire wme-map-data-loaded if tiles are already cached.
+                    timer = setTimeout(resolve, 3000);
+                });
+                await sdk.Map.setMapCenter({ lonLat, zoomLevel });
+                if (until && await until()) {
+                    return;
+                }
+                await loadPromise;
+            } finally {
+                clearTimeout(timer);
+                unbind?.();
+            }
+        }
+
+        function createSwapViewport() {
+            let originalView = null;
+
+            async function move(lonLat, zoomLevel, currentZoom, until = null) {
+                if (!originalView) {
+                    originalView = { lonLat: await sdk.Map.getMapCenter(), zoomLevel: currentZoom };
+                    WazeWrap.Alerts.info(argsObject.scriptName, 'Panning to load off-screen segment data...', false, false, 2000);
+                }
+                await moveMapAndWait(lonLat, zoomLevel, until);
+            }
+
+            async function fitSegment(segment) {
+                const points = segment.geometry.coordinates;
+                const extent = await sdk.Map.getMapExtent();
+                if (points.every(point => isPointInExtent(point, extent))) {
+                    return;
+                }
+
+                const currentZoom = await sdk.Map.getZoomLevel();
+                const { minLon, maxLon, minLat, maxLat } = getBounds(points);
+                const [left, bottom, right, top] = extent;
+                const maxRatio = Math.max(
+                    (maxLon - minLon) / (right - left),
+                    (maxLat - minLat) / (top - bottom)
+                );
+                // Leave 25% breathing room so endpoint neighbor junctions also load inside the viewport.
+                const zoomStepsOut = maxRatio > 0 ? Math.max(0, Math.ceil(Math.log2(maxRatio * 1.25))) : 0;
+                const hasEndpoints = segment.fromNodeId != null || segment.toNodeId != null;
+                if (hasEndpoints && currentZoom - zoomStepsOut < MIN_SWAP_ZOOM) {
+                    return;
+                }
+
+                const targetCenter = { lon: (minLon + maxLon) / 2, lat: (minLat + maxLat) / 2 };
+                const targetZoom = Math.max(MIN_SWAP_ZOOM, currentZoom - zoomStepsOut);
+                await move(targetCenter, targetZoom, currentZoom);
+            }
+
+            async function loadAt(point, until) {
+                const extent = await sdk.Map.getMapExtent();
+                if (isPointInExtent(point.coordinates, extent) && await until()) {
+                    return;
+                }
+                const currentZoom = await sdk.Map.getZoomLevel();
+                const [lon, lat] = point.coordinates;
+                await move({ lon, lat }, Math.max(MIN_SWAP_ZOOM, currentZoom), currentZoom, until);
+            }
+
+            async function restore() {
+                if (originalView) {
+                    await sdk.Map.setMapCenter(originalView);
+                }
+            }
+
+            return { fitSegment, loadAt, restore };
+        }
+
+        async function confirmPedestrianSwap() {
+            if (!_settings.warnOnPedestrianTypeSwap) {
+                return true;
+            }
+            // The warning text says it is shown only once, so clear the flag even if the user cancels.
+            _settings.warnOnPedestrianTypeSwap = false;
+            await saveSettingsToStorage();
+            return confirm(trans.swapSegmentTypeWarning);
+        }
+
+        async function validateSegmentForSwap(segment) {
+            if (segment.junctionId != null) {
+                return 'Cannot swap a roundabout segment.';
+            }
+            if (segment.hasClosures) {
+                return 'Cannot swap a segment with active road closures.';
+            }
+            // WME refuses to delete a segment that a junction box uses. Segments inside a junction box
+            // have no junction box turns, so check them separately. Paths cannot be detected here,
+            // so replaceSegment reports them when the delete fails.
+            const [isInJunctionBox, turnsFrom, turnsTo, canDelete] = await Promise.all([
+                sdk.DataModel.Segments.isContainedInBigJunction({ segmentId: segment.id }),
+                sdk.DataModel.Turns.getTurnsFromSegment({ segmentId: segment.id }),
+                sdk.DataModel.Turns.getTurnsToSegment({ segmentId: segment.id }),
+                sdk.DataModel.Segments.hasPermissions({ segmentId: segment.id, permission: 'DELETE' })
+            ]);
+            if (isInJunctionBox
+                || turnsFrom.some(turn => turn.isJunctionBoxTurn)
+                || turnsTo.some(turn => turn.isJunctionBoxTurn)) {
+                return 'Cannot swap a segment that is part of a junction box.';
+            }
+            if (!canDelete) {
+                return 'You do not have permission to delete this segment.';
+            }
+            return null;
+        }
+
+        async function captureSegmentSnapshot(segment, loadAt) {
+            const { id, geometry, fromNodeId, toNodeId, hasHouseNumbers } = segment;
+            const houseNumbers = id > 0 && hasHouseNumbers
+                ? await sdk.DataModel.HouseNumbers.fetchHouseNumbers({ segmentIds: [id] })
+                : [];
+
+            const endpointCandidates = [
+                { nodeId: fromNodeId, fallbackPoint: { type: 'Point', coordinates: geometry.coordinates[0] } }
+            ];
+            if (toNodeId !== fromNodeId) {
+                endpointCandidates.push({
+                    nodeId: toNodeId,
+                    fallbackPoint: { type: 'Point', coordinates: geometry.coordinates.at(-1) }
+                });
+            }
+
+            const endpoints = [];
+            let unloadedNodeCount = 0;
+
+            for (const { nodeId, fallbackPoint } of endpointCandidates) {
+                if (nodeId == null) {
+                    continue;
+                }
+
+                let node = await sdk.DataModel.Nodes.getById({ nodeId });
+                if (!node) {
+                    await loadAt(fallbackPoint, () => sdk.DataModel.Nodes.getById({ nodeId }));
+                    node = await sdk.DataModel.Nodes.getById({ nodeId });
+                }
+                if (!node) {
+                    unloadedNodeCount += 1;
+                    continue;
+                }
+
+                const neighborIds = node.connectedSegmentIds.filter(segId => segId !== id);
+                if (neighborIds.length > 0) {
+                    // Load all neighbors at this node before deleteSegment runs; modifying a partial
+                    // off-screen node pins it as partial in WME and causes connectSegments to fail.
+                    await loadAt(node.geometry, async () => (await getSegments(neighborIds)).length === neighborIds.length);
+                    endpoints.push({ point: node.geometry, neighborIds });
+                }
+            }
+
+            return {
+                ...segment,
+                isPedestrian: isPedestrianTypeSegment(segment),
+                houseNumbers,
+                endpoints,
+                unloadedNodeCount
+            };
+        }
+
+        async function replaceSegment(snapshot, roadType) {
+            const deleted = await errorHandler(() => sdk.DataModel.Segments.deleteSegment({ segmentId: snapshot.id }));
+            if (!deleted) {
+                return { segmentId: null, error: 'This segment cannot be deleted. It may be part of a path.' };
+            }
+
+            let segmentId = null;
+            const added = await errorHandler(async () => {
+                segmentId = await sdk.DataModel.Segments.addSegment({
+                    geometry: snapshot.geometry,
+                    roadType
+                });
+            });
+            if (!added) {
+                const undone = await errorHandler(() => sdk.Editing.undo());
+                return {
+                    segmentId: null,
+                    error: undone
+                        ? 'Failed to recreate segment. Deletion was undone.'
+                        : 'Segment was deleted but could not be recreated. Use Undo to restore it.'
+                };
+            }
+            return { segmentId, error: null };
+        }
+
+        async function restoreAddressFromSnapshot(newSegmentId, snapshot) {
+            if (snapshot.primaryStreetId == null) {
+                return;
+            }
+            await sdk.DataModel.Segments.updateAddress({
+                segmentId: newSegmentId,
+                addressData: {
+                    primaryStreetId: snapshot.primaryStreetId,
+                    ...(snapshot.alternateStreetIds?.length ? { alternateStreetIds: snapshot.alternateStreetIds } : {})
+                }
+            });
+        }
+
+        async function restoreAttributesFromSnapshot(newSegmentId, snapshot) {
+            const newSegment = await sdk.DataModel.Segments.getById({ segmentId: newSegmentId });
+            const updates = {};
+            if (snapshot.isPedestrian && !newSegment?.isTwoWay) {
+                updates.direction = 'TWO_WAY';
+            }
+            if (snapshot.elevationLevel && snapshot.elevationLevel !== newSegment?.elevationLevel) {
+                updates.elevationLevel = snapshot.elevationLevel;
+            }
+            if (snapshot.lockRank > 0 && snapshot.lockRank !== newSegment?.lockRank) {
+                updates.lockRank = snapshot.lockRank;
+            }
+            if (Object.keys(updates).length > 0) {
+                await sdk.DataModel.Segments.updateSegment({ segmentId: newSegmentId, ...updates });
+            }
+        }
+
+        async function restoreSegmentFromSnapshot(newSegmentId, snapshot) {
+            const warnings = [];
+            if (!(await errorHandler(() => restoreAddressFromSnapshot(newSegmentId, snapshot)))) {
+                warnings.push('Could not restore the segment address.');
+            }
+            if (!(await errorHandler(() => restoreAttributesFromSnapshot(newSegmentId, snapshot)))) {
+                warnings.push('Could not restore all segment attributes (direction, elevation, or lock).');
+            }
+
+            let failedHouseNumbers = 0;
+            for (const houseNumber of snapshot.houseNumbers) {
+                const added = await errorHandler(() => sdk.DataModel.HouseNumbers.addHouseNumber({
+                    number: houseNumber.number,
+                    point: houseNumber.geometry,
+                    segmentId: newSegmentId
+                }));
+                if (!added) {
+                    failedHouseNumbers += 1;
+                }
+            }
+            if (failedHouseNumbers > 0) {
+                warnings.push(`Could not restore ${failedHouseNumbers} house number(s).`);
+            }
+            return warnings;
+        }
+
+        async function reconnectSegmentEndpoints(newSegmentId, endpoints, loadAt) {
+            let failedJunctionCount = 0;
+
+            // Visit the most recently loaded endpoint first to avoid an extra pan on long segments.
+            for (const { point, neighborIds } of [...endpoints].reverse()) {
+                await loadAt(point, async () => (await getSegments(neighborIds)).length > 0);
+                const loadedNeighborIds = (await getSegments(neighborIds)).map(segment => segment.id);
+                let connected = false;
+
+                for (const neighborId of loadedNeighborIds) {
+                    connected = await errorHandler(() => sdk.DataModel.Segments.connectSegments({
+                        segmentIds: [newSegmentId, neighborId],
+                        point
+                    }));
+                    if (connected) {
+                        break;
+                    }
+                }
+
+                if (!connected) {
+                    failedJunctionCount += 1;
+                }
+            }
+
+            return failedJunctionCount;
         }
 
         const addSwapPedestrianButton = latestAsync(
             async () => {
-                if (!$('#segment-edit-general > form > div > div.road-type-control > wz-label').length) {
+                if (!$(roadTypeLabelSelector).length) {
                     return null;
                 }
                 if (!swapPedestrianPermitted || !isChecked('csAddSwapPedestrianButtonCheckBox')) {
@@ -922,7 +1220,7 @@
                     return;
                 }
 
-                const $label = $('#segment-edit-general > form > div > div.road-type-control > wz-label');
+                const $label = $(roadTypeLabelSelector);
                 if (!$label.length) {
                     return;
                 }
@@ -937,7 +1235,7 @@
                     <i class="w-icon w-icon-arrow-two-way cs-swap-ped-arrow" aria-hidden="true"></i>
                     <i class="w-icon w-icon-car" aria-hidden="true"></i>
                 `)
-                    .on('click', onSwapPedestrianButtonClick);
+                    .on('click', () => errorHandler(onSwapPedestrianButtonClick));
 
                 const $container = $('<div>', {
                     id: CONTAINER_ID,
@@ -948,89 +1246,70 @@
             }
         );
 
+        let isSwappingSegments = false;
+
         async function onSwapPedestrianButtonClick() {
-            if (_settings.warnOnPedestrianTypeSwap) {
-                _settings.warnOnPedestrianTypeSwap = false;
-                await saveSettingsToStorage();
-                if (!confirm(trans.swapSegmentTypeWarning)) {
-                    return;
-                }
-            }
-
-            const selectedSegmentId = (await getSelectedSegments())?.[0];
-            if (!selectedSegmentId) {
+            if (isSwappingSegments) {
                 return;
             }
 
-            const originalSegment = await sdk.DataModel.Segments.getById({ segmentId: selectedSegmentId });
-            if (!originalSegment) {
-                return;
-            }
+            isSwappingSegments = true;
+            const $swapButton = $('#csBtnSwapPedestrianRoadType');
+            $swapButton.prop('disabled', true);
 
-            // DataModel throws an error if the swapped segment is out of view
-            // Jump to the segment and wait for the map to properly load
-            await sdk.Map.centerMapOnGeometry({ geometry: originalSegment.geometry });
-            await waitForMapDataLoad();
-
-            // Copy the selected segment geometry and attributes, then delete it.
-            const { geometry, primaryStreetId, alternateStreetIds, id: originalSegmentId } = originalSegment;
-            const houseNumbers = await sdk.DataModel.HouseNumbers.fetchHouseNumbers({ segmentIds: [originalSegmentId] });
-
-            // WS.SDKMultiActionHack.groupActions(() => {
-            const newRoadType = isPedestrianTypeSegment(originalSegment) ? wmeRoadType.STREET : wmeRoadType.WALKING_TRAIL;
+            const viewport = createSwapViewport();
+            let newSegmentId = null;
 
             try {
-                await sdk.DataModel.Segments.deleteSegment({ segmentId: originalSegment.id });
-            } catch (ex) {
-                console.error(`${scriptName}:`, ex);
-                WazeWrap.Alerts.error(scriptName, 'Something prevents this segment from being deleted.');
-                return;
-            }
-
-            // create the replacement segment in the other segment type (pedestrian -> road & vice versa)
-            const newSegmentId = await sdk.DataModel.Segments.addSegment({
-                geometry,
-                roadType: newRoadType
-            });
-
-            await sdk.DataModel.Segments.updateAddress({
-                segmentId: newSegmentId,
-                addressData: {
-                    primaryStreetId,
-                    alternateStreetIds
+                if (!(await confirmPedestrianSwap())) {
+                    return;
                 }
-            });
 
-            for (const houseNumber of houseNumbers) {
-                await sdk.DataModel.HouseNumbers.addHouseNumber({
-                    number: houseNumber.number,
-                    point: houseNumber.geometry,
-                    segmentId: newSegmentId
-                });
+                const selectedSegmentId = (await getSelectedSegments())?.[0];
+                if (!selectedSegmentId) {
+                    return;
+                }
+
+                const originalSegment = await sdk.DataModel.Segments.getById({ segmentId: selectedSegmentId });
+                if (!originalSegment) {
+                    return;
+                }
+
+                const validationError = await validateSegmentForSwap(originalSegment);
+                if (validationError) {
+                    WazeWrap.Alerts.error(argsObject.scriptName, validationError);
+                    return;
+                }
+
+                await viewport.fitSegment(originalSegment);
+                const snapshot = await captureSegmentSnapshot(originalSegment, viewport.loadAt);
+                const newRoadType = snapshot.isPedestrian ? wmeRoadType.STREET : wmeRoadType.WALKING_TRAIL;
+
+                const replacement = await replaceSegment(snapshot, newRoadType);
+                if (replacement.error) {
+                    WazeWrap.Alerts.error(argsObject.scriptName, replacement.error);
+                    return;
+                }
+                newSegmentId = replacement.segmentId;
+
+                const warnings = await restoreSegmentFromSnapshot(newSegmentId, snapshot);
+                const failedJunctionCount = await reconnectSegmentEndpoints(newSegmentId, snapshot.endpoints, viewport.loadAt);
+                const totalFailedJunctions = snapshot.unloadedNodeCount + failedJunctionCount;
+                if (totalFailedJunctions > 0) {
+                    warnings.push(`${totalFailedJunctions} junction(s) could not be automatically reconnected.`);
+                }
+                if (warnings.length > 0) {
+                    WazeWrap.Alerts.warning(argsObject.scriptName, warnings.join('<br>'));
+                }
+            } finally {
+                isSwappingSegments = false;
+                $swapButton.prop('disabled', false);
+                if (newSegmentId != null) {
+                    // Own error handling, so an error here does not replace the error from the swap.
+                    await errorHandler(() => sdk.Editing.setSelection({ selection: { ids: [newSegmentId], objectType: 'segment' } }));
+                }
+                await errorHandler(viewport.restore);
             }
-
-            await sdk.Editing.setSelection({ selection: { ids: [newSegmentId], objectType: 'segment' } });
-            // });
-        }
-
-        function waitForMapDataLoad() {
-            return new Promise(resolve => {
-                let timer;
-                const unbind = sdk.Events.on({
-                    eventName: 'wme-map-data-loaded',
-                    eventHandler: () => {
-                        clearTimeout(timer);
-                        timer = setTimeout(() => {
-                            unbind();
-                            resolve();
-                        }, 250);
-                    }
-                });
-                timer = setTimeout(() => {
-                    unbind();
-                    resolve();
-                }, 400);
-            });
         }
 
         async function getSelectedSegments() {
@@ -1042,24 +1321,19 @@
         }
 
         function getAddresses(segmentIds) {
-            return Promise.all(segmentIds.map(segmentId => sdk.DataModel.Segments.getAddress({ segmentId })));
+            return Promise.all(segmentIds.map(segmentId => (
+                sdk.DataModel.Segments.getAddress({ segmentId }).catch(ex => {
+                    if (ex?.name === 'DataModelNotFoundError') {
+                        return null;
+                    }
+                    throw ex;
+                })
+            )));
         }
 
         function getSegments(segmentIds) {
-            return Promise.all(segmentIds.map(segmentId => sdk.DataModel.Segments.getById({ segmentId })));
-        }
-
-        async function selectedPrimaryStreetsAreEqual() {
-            const selection = await getSelectedSegments();
-            if (!selection) {
-                return false;
-            }
-            if (selection.length === 1) {
-                return true;
-            }
-
-            const addresses = await getAddresses(selection);
-            return arePrimaryStreetsEqual(addresses);
+            return Promise.all(segmentIds.map(segmentId => sdk.DataModel.Segments.getById({ segmentId })))
+                .then(segments => segments.filter(Boolean));
         }
 
         function arePrimaryStreetsEqual(addresses) {
@@ -1087,9 +1361,35 @@
             });
         }
 
+        async function selectedPrimaryStreetsAreEqual() {
+            const selection = await getSelectedSegments();
+            if (!selection) {
+                return false;
+            }
+            if (selection.length === 1) {
+                return true;
+            }
+
+            const addresses = await getAddresses(selection);
+            return arePrimaryStreetsEqual(addresses);
+        }
+
         async function getOrCreateStreet(streetName, cityId) {
             const street = await sdk.DataModel.Streets.getStreet({ streetName, cityId });
-            return street ?? sdk.DataModel.Streets.addStreet({ streetName, cityId });
+            return street ?? await sdk.DataModel.Streets.addStreet({ streetName, cityId });
+        }
+
+        function buildRoadTypePaletteCss() {
+            const useOldColors = _settings.useOldRoadColors;
+            return Object.entries(roadTypeSettings).map(([roadTypeAbbr, roadType]) => {
+                const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
+                const isDark = (useOldColors ? roadType.svTextColor : roadType.wmeTextColor) === '#ffffff';
+                const darkVars = isDark
+                    ? ' --cs-rt-fg: #ffffff; --cs-rt-checked-border: rgba(0, 0, 0, 0.45); --cs-rt-ring-offset: -3px;'
+                    : '';
+                return `.cs-rt-button-${roadTypeAbbr}, .road-type-chip-select wz-checkable-chip[value="${roadType.id}"] {`
+                    + ` --cs-rt-bg: ${bgColor};${darkVars} }`;
+            }).join('\n');
         }
 
         function injectCss() {
@@ -1105,17 +1405,49 @@
             $style.text(css);
         }
 
-        function buildRoadTypePaletteCss() {
-            const useOldColors = _settings.useOldRoadColors;
-            return Object.entries(roadTypeSettings).map(([roadTypeAbbr, roadType]) => {
-                const bgColor = useOldColors ? roadType.svColor : roadType.wmeColor;
-                const isDark = (useOldColors ? roadType.svTextColor : roadType.wmeTextColor) === '#ffffff';
-                const darkVars = isDark
-                    ? ' --cs-rt-fg: #ffffff; --cs-rt-checked-border: rgba(0, 0, 0, 0.45); --cs-rt-ring-offset: -3px;'
-                    : '';
-                return `.cs-rt-button-${roadTypeAbbr}, .road-type-chip-select wz-checkable-chip[value="${roadType.id}"] {`
-                    + ` --cs-rt-bg: ${bgColor};${darkVars} }`;
-            }).join('\n');
+        function createSettingsDropdown(id, settingName, titleText, options, optionalAttributes) {
+            const $container = $('<div>', { class: 'csDropdownContainer' });
+            const $select = $('<select>', {
+                class: 'csSettingsControl',
+                id,
+                'data-setting-name': settingName
+            }).appendTo($container);
+            if (titleText) {
+                $container.attr({ title: titleText });
+            }
+            if (optionalAttributes) {
+                $select.attr(optionalAttributes);
+            }
+            options.forEach(option => {
+                $select.append($('<option>', {
+                    value: option.value,
+                    text: option.text
+                }));
+            });
+
+            return $container;
+        }
+
+        function createSettingsCheckbox(id, settingName, labelText, titleText, optionalAttributes) {
+            const $container = $('<div>', { class: 'cs-control' });
+            const $input = $('<input>', {
+                type: 'checkbox',
+                class: 'csSettingsControl',
+                name: id,
+                id,
+                'data-setting-name': settingName
+            }).appendTo($container);
+            if (titleText) {
+                labelText += '*';
+            }
+            $('<label>', { for: id }).text(labelText).appendTo($container);
+            if (titleText) {
+                $container.attr({ title: titleText });
+            }
+            if (optionalAttributes) {
+                $input.attr(optionalAttributes);
+            }
+            return $container;
         }
 
         async function initUserPanel() {
@@ -1273,51 +1605,6 @@
             });
         }
 
-        function createSettingsCheckbox(id, settingName, labelText, titleText, optionalAttributes) {
-            const $container = $('<div>', { class: 'cs-control' });
-            const $input = $('<input>', {
-                type: 'checkbox',
-                class: 'csSettingsControl',
-                name: id,
-                id,
-                'data-setting-name': settingName
-            }).appendTo($container);
-            if (titleText) {
-                labelText += '*';
-            }
-            $('<label>', { for: id }).text(labelText).appendTo($container);
-            if (titleText) {
-                $container.attr({ title: titleText });
-            }
-            if (optionalAttributes) {
-                $input.attr(optionalAttributes);
-            }
-            return $container;
-        }
-
-        function createSettingsDropdown(id, settingName, titleText, options, optionalAttributes) {
-            const $container = $('<div>', { class: 'csDropdownContainer' });
-            const $select = $('<select>', {
-                class: 'csSettingsControl',
-                id,
-                'data-setting-name': settingName
-            }).appendTo($container);
-            if (titleText) {
-                $container.attr({ title: titleText });
-            }
-            if (optionalAttributes) {
-                $select.attr(optionalAttributes);
-            }
-            options.forEach(option => {
-                $select.append($('<option>', {
-                    value: option.value,
-                    text: option.text
-                }));
-            });
-
-            return $container;
-        }
-
         async function updateControls() {
             addCompactRoadTypeChangeEvents();
             addCompactRoadTypeColors();
@@ -1416,8 +1703,10 @@
         async function errorHandler(callback) {
             try {
                 await callback();
+                return true;
             } catch (ex) {
-                console.error(`${argsObject.scriptName}:`, ex);
+                logError(ex);
+                return false;
             }
         }
 
@@ -1491,7 +1780,7 @@
             },
             ({ hide, checkedRoadTypes }) => {
                 // eslint-disable-next-line func-names
-                $('wz-chip-select.road-type-chip-select wz-checkable-chip').each(function() {
+                $(roadTypeChipItemSelector).each(function() {
                     const $chipItem = $(this.closest('wz-tooltip') ?? this);
                     if (!hide) {
                         $chipItem.removeClass('cs-hidden-chip');
@@ -1609,6 +1898,27 @@
             errorHandler(updateControls); // In case of PL w/ segments selected.
 
             logDebug('Initialized');
+        }
+
+        function createSharedAddressButtonContainer() {
+            const $addressEdit = $(addressEditSelector);
+            const $existing = $addressEdit.prev('#csAddressButtonContainer');
+            if ($existing.length) {
+                $existing.children('.cs-address-btn').remove();
+                return $existing;
+            }
+
+            const $wzLabel = $addressEdit.prev('wz-label');
+            const $container = $('<div>', { id: 'csAddressButtonContainer' });
+
+            if ($wzLabel.css('display') === 'none') {
+                $container.addClass('cs-address-btn-container--compact');
+            } else {
+                $container.append($wzLabel);
+            }
+
+            $addressEdit.before($container);
+            return $container;
         }
 
         const compactChipCss = `
@@ -1745,6 +2055,10 @@
             }
             #csBtnSwapPedestrianRoadType:hover {
                 background-color: var(--surface_variant, rgba(0, 0, 0, 0.06));
+            }
+            #csBtnSwapPedestrianRoadType:disabled {
+                opacity: 0.45;
+                cursor: progress;
             }
             .cs-swap-ped-arrow {
                 color: var(--alarming_variant, #e42828);
