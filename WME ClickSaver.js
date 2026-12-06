@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            WME ClickSaver
 // @namespace       https://greasyfork.org/users/45389
-// @version         2026.12.05.001
+// @version         2026.12.06.001
 // @description     Various UI changes to make editing faster and easier.
 // @author          MapOMatic
 // @include         /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
@@ -25,11 +25,8 @@
 (function main() {
     'use strict';
 
-    const updateMessage = 'Improvements to pedestrian ↔ drivable swapping:<br>' +
-        '1. supports swapping multiple selected segments at once,<br>' +
-        '2. keeps alternative names, elevation, lock and house numbers,<br>' +
-        '3. reconnects junctions,<br>' +
-        '4. blocked for roundabouts, junction boxes, closures and segments you cannot delete.';
+    const updateMessage = 'Address removal buttons can now be enabled independently. Choose any combination of Street, City and Address (street & city) removal buttons.<br><br>' +
+        '<i>Note: If you previously had both Street and City checked for a single button, enable "Address (street & city)" to get the combined button back.</i>';
     const scriptName = GM_info.script.name;
     const scriptVersion = GM_info.script.version;
     const downloadUrl = 'https://greasyfork.org/scripts/369629-wme-clicksaver/code/WME%20ClickSaver.user.js';
@@ -91,19 +88,22 @@
                 swapWholeAddress: 'Include city name when swapping street names',
                 addCompactColors: 'Add colors to compact mode road type buttons',
                 hideUncheckedRoadTypeButtons: 'Hide unchecked road type buttons in compact mode',
-                enableAddressRemovalButton: 'Enable address removal button',
-                addressRemovalButtonTooltipText: 'Select at least one, choosing both will combine the buttons',
-                showRemoveStreetNameButton: 'Show "Remove street" button',
-                removeStreetNameTooltipText: 'If you have different cities selected and you remove the street name, the street name will display as "No common street".',
-                showRemoveCityNameButton: 'Show "Remove city" button'
+                showAddressRemovalButtons: 'Show address removal buttons',
+                removeStreetButton: 'Street',
+                removeStreetButtonTooltip: 'If you have different cities selected and you remove the street name, the street name will display as "No common street".',
+                removeCityButton: 'City',
+                removeAddressButton: 'Address (street & city)'
             },
             swapSegmentTypeWarning: 'This will DELETE the segment and recreate it. Any speed data will be lost. This message will only be displayed once. Continue?',
             // eslint-disable-next-line camelcase
             swapSegmentTypeError_Paths: 'Paths must be removed from segment before changing between driving and pedestrian road type.',
             addAltCityButtonText: 'Add alt city',
-            removeStreetNameButtonText: 'Remove street',
-            removeCityNameButtonText: 'Remove city',
-            removeStreetAndCityNameButtonText: 'Remove street+city',
+            removeStreetButtonText: 'Street',
+            removeCityButtonText: 'City',
+            removeAddressButtonText: 'Address',
+            removeStreetButtonTooltip: 'Remove street name',
+            removeCityButtonTooltip: 'Remove city name',
+            removeAddressButtonTooltip: 'Remove street and city name',
             segmentHasStreetNameAndHouseNumbers: 'Cannot remove street name from a segment with house numbers'
         };
 
@@ -151,6 +151,39 @@
             PB: { id: wmeRoadType.PEDESTRIAN_BOARDWALK, wmeColor: '#9a9a9a', svColor: '#0000ff', svTextColor: '#ffffff', category: 'pedestrian' },
             Sw: { id: wmeRoadType.STAIRWAY, wmeColor: '#999999', svColor: '#b700ff', svTextColor: '#ffffff', category: 'pedestrian' }
         };
+        const removeAddressButtonConfigs = [
+            {
+                checkboxId: 'csRemoveStreetNameCheckBox',
+                settingName: 'removeStreetName',
+                prefLabelKey: 'removeStreetButton',
+                prefTooltipKey: 'removeStreetButtonTooltip',
+                textKey: 'removeStreetButtonText',
+                tooltipKey: 'removeStreetButtonTooltip',
+                className: 'cs-remove-street-btn',
+                removeStreet: true,
+                removeCity: false
+            },
+            {
+                checkboxId: 'csRemoveCityNameCheckBox',
+                settingName: 'removeCityName',
+                prefLabelKey: 'removeCityButton',
+                textKey: 'removeCityButtonText',
+                tooltipKey: 'removeCityButtonTooltip',
+                className: 'cs-remove-city-btn',
+                removeStreet: false,
+                removeCity: true
+            },
+            {
+                checkboxId: 'csRemoveStreetAndCityNameCheckBox',
+                settingName: 'removeStreetAndCityName',
+                prefLabelKey: 'removeAddressButton',
+                textKey: 'removeAddressButtonText',
+                tooltipKey: 'removeAddressButtonTooltip',
+                className: 'cs-remove-address-btn',
+                removeStreet: true,
+                removeCity: true
+            }
+        ];
 
         /* eslint-enable object-curly-newline */
         let _settings = {};
@@ -231,6 +264,7 @@
                 addRemoveAddressButton: false,
                 removeStreetName: false,
                 removeCityName: false,
+                removeStreetAndCityName: false,
                 shortcuts: {}
             };
             _settings = { ...defaultSettings, ...loadedSettings };
@@ -266,8 +300,7 @@
             setChecked('csSwapWholeAddressCheckBox', _settings.swapWholeAddress);
             setChecked('csHideUncheckedRoadTypeButtonsCheckBox', _settings.hideUncheckedRoadTypeButtons);
             setChecked('csAddRemoveAddressButtonCheckBox', _settings.addRemoveAddressButton);
-            setChecked('csRemoveStreetNameCheckBox', _settings.removeStreetName);
-            setChecked('csRemoveCityNameCheckBox', _settings.removeCityName);
+            removeAddressButtonConfigs.forEach(config => setChecked(config.checkboxId, _settings[config.settingName]));
         }
 
         function setDropdownValue(dropdownId, value) {
@@ -459,7 +492,7 @@
         );
 
         async function onRoadTypeButtonClick(roadType) {
-            const segmentIds = await getSelectedSegments() ?? [];
+            const segmentIds = await getSelectedSegments();
             const segments = await getSegments(segmentIds);
 
             // Temporarily remove this while bugs are worked out.
@@ -630,18 +663,15 @@
                     return null;
                 }
 
-                const [addresses, permissions] = await Promise.all([
+                const [addresses, canEdit] = await Promise.all([
                     getAddresses(selection),
-                    Promise.all(selection.map(segmentId => sdk.DataModel.Segments.hasPermissions({
-                        segmentId,
-                        permission: 'EDIT_PROPERTIES'
-                    }).catch(() => false)))
+                    hasSegmentsPermission(selection, 'EDIT_PROPERTIES')
                 ]);
                 if (addresses.some(addr => !addr)) {
                     return null;
                 }
                 const primaryAddress = addresses[0];
-                if (!permissions.every(Boolean) || !primaryAddress?.street?.name || !primaryAddress?.altStreets?.length) {
+                if (!canEdit || !primaryAddress?.street?.name || !primaryAddress?.altStreets?.length) {
                     return { primaryAddress: null };
                 }
                 if (addresses.length > 1 && (!arePrimaryStreetsEqual(addresses) || !areAltStreetsEqual(addresses))) {
@@ -759,106 +789,120 @@
                 if (!$(addressEditSelector).length) {
                     return null;
                 }
-                const showRemove = isChecked('csAddRemoveAddressButtonCheckBox')
-                    && (isChecked('csRemoveStreetNameCheckBox') || isChecked('csRemoveCityNameCheckBox'));
+                let enabledRemoveConfigs = [];
+                if (isChecked('csAddRemoveAddressButtonCheckBox')) {
+                    enabledRemoveConfigs = removeAddressButtonConfigs.filter(config => isChecked(config.checkboxId));
+                }
                 const showAltCity = isChecked('csAddAltCityButtonCheckBox');
-                if (!showRemove && !showAltCity) {
-                    return { showRemove: false, showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
+                let selectedSegmentIds = [];
+                if (enabledRemoveConfigs.length || showAltCity) {
+                    selectedSegmentIds = await getSelectedSegments();
+                }
+                if (!selectedSegmentIds.length) {
+                    return { removeButtons: [], showAltCity: false, hasHouseNumbers: false, primaryStreetsEqual: false };
                 }
 
-                const [hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
-                    showRemove ? segmentWithStreetNameHasHouseNumbers() : false,
-                    showAltCity ? selectedPrimaryStreetsAreEqual() : false
+                let canEditPromise = false;
+                if (enabledRemoveConfigs.length) {
+                    canEditPromise = hasSegmentsPermission(selectedSegmentIds, 'EDIT_PROPERTIES');
+                }
+                let hasHouseNumbersPromise = false;
+                if (enabledRemoveConfigs.some(config => config.removeStreet)) {
+                    hasHouseNumbersPromise = getSegments(selectedSegmentIds)
+                        .then(segments => segments.some(segment => segment.hasHouseNumbers));
+                }
+                let primaryStreetsEqualPromise = false;
+                if (showAltCity) {
+                    primaryStreetsEqualPromise = selectedSegmentIds.length <= 1
+                        || getAddresses(selectedSegmentIds).then(arePrimaryStreetsEqual);
+                }
+
+                const [canEditAddress, hasHouseNumbers, primaryStreetsEqual] = await Promise.all([
+                    canEditPromise,
+                    hasHouseNumbersPromise,
+                    primaryStreetsEqualPromise
                 ]);
-                return { showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual };
+
+                return {
+                    removeButtons: canEditAddress ? enabledRemoveConfigs : [],
+                    showAltCity,
+                    hasHouseNumbers,
+                    primaryStreetsEqual
+                };
             },
-            ({ showRemove, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
+            ({ removeButtons, showAltCity, hasHouseNumbers, primaryStreetsEqual }) => {
                 const $addressEdit = $(addressEditSelector);
                 if (!$addressEdit.length) {
                     return;
                 }
-                if (!showRemove && !showAltCity) {
-                    const $existing = $addressEdit.prev('#csAddressButtonContainer');
-                    $existing.children('.cs-address-btn').remove();
+
+                const renderAltCity = showAltCity && primaryStreetsEqual;
+                if (!removeButtons.length && !renderAltCity) {
+                    const $existing = clearAddressButtons($addressEdit.prev('#csAddressButtonContainer'));
                     if ($existing.hasClass('cs-address-btn-container--compact')) {
                         $existing.remove();
                     }
                     return;
                 }
 
-                const $container = createSharedAddressButtonContainer();
-                if (showRemove) {
-                    $container.append(createRemoveAddressButton(hasHouseNumbers));
-                }
-                if (showAltCity && primaryStreetsEqual) {
+                const $container = createSharedAddressButtonContainer($addressEdit);
+                if (renderAltCity) {
                     $container.append(createAddAltCityButton());
+                } else if (showAltCity && removeButtons.length > 0) {
+                    $container.append(createAddAltCityButton({ hidden: true }));
+                }
+
+                if (removeButtons.length) {
+                    const $removeGroup = $('<span>', { class: 'cs-address-remove-group' });
+                    removeButtons.forEach(config => $removeGroup.append(createRemoveAddressButton(config, hasHouseNumbers)));
+                    $container.append($removeGroup);
                 }
             }
         );
 
-        function createSharedAddressButtonContainer() {
-            const $addressEdit = $(addressEditSelector);
+        function clearAddressButtons($container) {
+            $container.children('.cs-address-btn, .cs-address-remove-group').remove();
+            return $container;
+        }
+
+        function createSharedAddressButtonContainer($addressEdit) {
             const $existing = $addressEdit.prev('#csAddressButtonContainer');
             if ($existing.length) {
-                $existing.children('.cs-address-btn').remove();
-                return $existing;
+                return clearAddressButtons($existing);
             }
 
             const $wzLabel = $addressEdit.prev('wz-label');
             const $container = $('<div>', { id: 'csAddressButtonContainer' });
+            const hasVisibleLabel = $wzLabel.length > 0 && $wzLabel.css('display') !== 'none';
 
-            if ($wzLabel.css('display') === 'none') {
-                $container.addClass('cs-address-btn-container--compact');
-            } else {
+            if (hasVisibleLabel) {
                 $container.append($wzLabel);
+            } else {
+                $container.addClass('cs-address-btn-container--compact');
             }
 
             $addressEdit.before($container);
             return $container;
         }
 
-        function createRemoveAddressButton(hasHouseNumbers) {
-            return createAddressActionButton(getRemoveAddressButtonTranslation(), onRemoveAddressButton, {
-                disabled: hasHouseNumbers,
-                title: hasHouseNumbers ? trans.segmentHasStreetNameAndHouseNumbers : ''
+        function createRemoveAddressButton({ textKey, tooltipKey, className, removeStreet, removeCity }, hasHouseNumbers) {
+            const disabled = removeStreet && hasHouseNumbers;
+            const title = disabled ? trans.segmentHasStreetNameAndHouseNumbers : trans[tooltipKey];
+            const $btn = createAddressActionButton({
+                text: trans[textKey],
+                onClick: () => onRemoveAddressButton({ removeStreet, removeCity }),
+                className,
+                iconClass: 'w-icon-x',
+                attrs: disabled ? { disabled: true } : { title }
             });
+            return disabled ? $('<span>', { class: 'cs-address-btn-wrap', title }).append($btn) : $btn;
         }
 
-        async function segmentWithStreetNameHasHouseNumbers() {
+        async function onRemoveAddressButton({ removeStreet, removeCity }) {
             const selectedSegmentIds = await getSelectedSegments();
-            if (!selectedSegmentIds) {
-                return false;
-            }
-
-            const isStreetNameChecked = isChecked('csRemoveStreetNameCheckBox');
-            if (!isStreetNameChecked) {
-                return false;
-            }
-
-            const segments = await getSegments(selectedSegmentIds);
-            return segments.some(segment => segment.hasHouseNumbers);
-        }
-
-        function getRemoveAddressButtonTranslation() {
-            if (isChecked('csRemoveStreetNameCheckBox') && isChecked('csRemoveCityNameCheckBox')) {
-                return trans.removeStreetAndCityNameButtonText;
-            }
-            if (isChecked('csRemoveCityNameCheckBox')) {
-                return trans.removeCityNameButtonText;
-            }
-            if (isChecked('csRemoveStreetNameCheckBox')) {
-                return trans.removeStreetNameButtonText;
-            }
-            return '';
-        }
-
-        async function onRemoveAddressButton() {
-            const selectedSegmentIds = await getSelectedSegments();
-            if (!selectedSegmentIds?.length) {
+            if (!selectedSegmentIds.length) {
                 return;
             }
-            const isStreetNameChecked = isChecked('csRemoveStreetNameCheckBox');
-            const isCityNameChecked = isChecked('csRemoveCityNameCheckBox');
 
             const addresses = await getAddresses(selectedSegmentIds);
             for (const [index, segmentId] of selectedSegmentIds.entries()) {
@@ -866,37 +910,62 @@
                 if (!address) {
                     continue;
                 }
-                const streetName = isStreetNameChecked ? '' : address.street?.name ?? '';
-                const cityName = isCityNameChecked ? '' : address.city?.name ?? '';
+                const currentStreetName = address.street?.name ?? '';
+                const currentCityName = address.city?.name ?? '';
+                const streetName = removeStreet ? '' : currentStreetName;
+                const cityName = removeCity ? '' : currentCityName;
 
-                const addressData = {
-                    cityName,
-                    streetName,
-                    stateId: address.state?.id,
-                    countryId: address.country?.id
-                };
+                if (streetName === currentStreetName && cityName === currentCityName) {
+                    continue;
+                }
 
                 await sdk.DataModel.Segments.updateAddress({
                     segmentId,
-                    addressData
+                    addressData: {
+                        cityName,
+                        streetName,
+                        stateId: address.state?.id,
+                        countryId: address.country?.id
+                    }
                 });
             }
         }
 
-        function createAddAltCityButton() {
-            return createAddressActionButton(trans.addAltCityButtonText, onAddAltCityButtonClick);
+        function createAddAltCityButton({ hidden = false } = {}) {
+            let className = 'cs-add-alt-city-btn';
+            let attrs = {};
+            if (hidden) {
+                className += ' cs-add-alt-city-btn--hidden';
+                attrs = { 'aria-hidden': 'true', tabindex: '-1', disabled: true };
+            }
+            return createAddressActionButton({
+                text: trans.addAltCityButtonText,
+                onClick: onAddAltCityButtonClick,
+                className,
+                attrs
+            });
         }
 
-        function createAddressActionButton(text, onClick, attrs = {}) {
-            return $('<wz-button>')
-                .addClass('cs-address-btn')
-                .text(text)
-                .on('click', () => errorHandler(onClick))
+        function createAddressActionButton({ text, onClick, className = '', iconClass = '', attrs = {} }) {
+            const $btn = $('<wz-button>')
+                .addClass(`cs-address-btn ${className}`.trim())
                 .attr({
                     size: 'sm',
                     color: 'text',
                     ...attrs
                 });
+            if (iconClass) {
+                $btn.append(
+                    $('<i>', { class: `w-icon ${iconClass} cs-address-btn-icon`, 'aria-hidden': 'true' }),
+                    $('<span>').text(text)
+                );
+            } else {
+                $btn.text(text);
+            }
+            if (!attrs.disabled) {
+                $btn.on('click', () => errorHandler(onClick));
+            }
+            return $btn;
         }
 
         async function onAddAltCityButtonClick() {
@@ -1437,9 +1506,9 @@
         async function getSelectedSegments() {
             const selection = await sdk.Editing.getSelection();
             if (selection?.objectType !== 'segment') {
-                return null;
+                return [];
             }
-            return selection.ids;
+            return selection.ids ?? [];
         }
 
         function getAddresses(segmentIds) {
@@ -1458,17 +1527,11 @@
                 .then(segments => segments.filter(Boolean));
         }
 
-        async function selectedPrimaryStreetsAreEqual() {
-            const selection = await getSelectedSegments();
-            if (!selection) {
-                return false;
-            }
-            if (selection.length === 1) {
-                return true;
-            }
-
-            const addresses = await getAddresses(selection);
-            return arePrimaryStreetsEqual(addresses);
+        function hasSegmentsPermission(segmentIds, permission) {
+            return Promise.all(segmentIds.map(segmentId => sdk.DataModel.Segments.hasPermissions({
+                segmentId,
+                permission
+            }).catch(() => false))).then(perms => perms.every(Boolean));
         }
 
         function arePrimaryStreetsEqual(addresses) {
@@ -1558,17 +1621,12 @@
             });
 
             const $streetDetailDiv = $('<div>', { class: 'csAddRemoveAddressButtonCheckBoxContainer cs-nested-group' }).append(
-                createSettingsCheckbox(
-                    'csRemoveStreetNameCheckBox',
-                    'removeStreetName',
-                    trans.prefs.showRemoveStreetNameButton,
-                    trans.prefs.removeStreetNameTooltipText
-                ),
-                createSettingsCheckbox(
-                    'csRemoveCityNameCheckBox',
-                    'removeCityName',
-                    trans.prefs.showRemoveCityNameButton
-                )
+                removeAddressButtonConfigs.map(config => createSettingsCheckbox(
+                    config.checkboxId,
+                    config.settingName,
+                    trans.prefs[config.prefLabelKey],
+                    config.prefTooltipKey ? trans.prefs[config.prefTooltipKey] : undefined
+                ))
             );
 
             const $swapStreetDetailsDiv = $('<div>', { class: 'csAddSwapPrimaryNameCheckBoxContainer cs-nested-group' }).append(
@@ -1609,8 +1667,7 @@
                     createSettingsCheckbox(
                         'csAddRemoveAddressButtonCheckBox',
                         'addRemoveAddressButton',
-                        trans.prefs.enableAddressRemovalButton,
-                        trans.prefs.addressRemovalButtonTooltipText
+                        trans.prefs.showAddressRemovalButtons
                     ),
                     $streetDetailDiv,
                     swapPedestrianPermitted ? createSettingsCheckbox(
@@ -1840,6 +1897,7 @@
         function onSegmentsChanged() {
             addCompactRoadTypeColors();
             return Promise.all([
+                updateAddressButtons(),
                 addSwapPrimaryNameButton(),
                 hideUncheckedRoadTypeButtons()
             ]);
@@ -2177,16 +2235,44 @@
 
             /* Shared Address action buttons container */
             #csAddressButtonContainer {
-                display: flex;
-                align-items: center;
-                justify-content: flex-end;
-                gap: 0.5em;
+                display: flow-root;
             }
             #csAddressButtonContainer.cs-address-btn-container--compact {
                 padding-bottom: 4px;
             }
             #csAddressButtonContainer > wz-label {
-                margin-inline-end: auto;
+                float: inline-start;
+                margin: 0;
+                margin-block-end: 2px;
+                width: auto;
+                line-height: 24px;
+            }
+            #csAddressButtonContainer > .cs-add-alt-city-btn {
+                float: inline-end;
+                margin: 0;
+                margin-block-end: 2px;
+                margin-inline-start: 0.4em;
+            }
+            #csAddressButtonContainer > .cs-address-remove-group {
+                float: inline-end;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: flex-end;
+                gap: 2px 0.4em;
+                margin-block-end: 2px;
+                max-width: 100%;
+            }
+            #csAddressButtonContainer .cs-add-alt-city-btn--hidden {
+                visibility: hidden;
+                pointer-events: none;
+            }
+            #csAddressButtonContainer .cs-address-btn-wrap {
+                display: inline-flex;
+            }
+            #csAddressButtonContainer .cs-address-btn-icon {
+                font-size: 12px;
+                margin-inline-end: 2px;
             }
 
             /* Non-destructive compact road type chip hiding */
