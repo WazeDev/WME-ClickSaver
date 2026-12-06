@@ -6,11 +6,9 @@
 // @author          MapOMatic
 // @include         /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
 // @license         GNU GPLv3
-// @connect         sheets.googleapis.com
 // @connect         greasyfork.org
 // @contributionURL https://github.com/WazeDev/Thank-The-Authors
 // @grant           GM_xmlhttpRequest
-// @grant           GM_addElement
 // @require         https://greasyfork.org/scripts/24851-wazewrap/code/WazeWrap.js
 // @require         https://update.greasyfork.org/scripts/509664/WME%20Utils%20-%20Bootstrap.js
 // ==/UserScript==
@@ -19,8 +17,6 @@
 /* global I18n */
 /* global WazeWrap */
 /* global bootstrap */
-
-/* eslint-disable max-classes-per-file */
 
 (function main() {
     'use strict';
@@ -43,8 +39,6 @@
         const roadTypeChipItemSelector = `${roadTypeChipSelector} wz-checkable-chip`;
         const addressEditSelector = '#segment-edit-general div.address-edit';
         const roadTypeLabelSelector = '#segment-edit-general > form > div > div.road-type-control > wz-label';
-        // const PARKING_SPACES_DROPDOWN_SELECTOR = 'select[name="estimatedNumberOfSpots"]';
-        // const PARKING_COST_DROPDOWN_SELECTOR = 'select[name="costType"]';
         const settingsStoreName = 'clicksaver_settings';
         const defaultTranslation = {
             roadTypeButtons: {
@@ -75,8 +69,6 @@
                 setStreetCityToNone_Title: 'NOTE: Only works if connected directly or indirectly'
                     + ' to a segment with State / Country already set.',
                 setCityToConnectedSegCity: 'Set City to connected segment\'s City',
-                parkingCostButtons: 'Add PLA cost buttons',
-                parkingSpacesButtons: 'Add PLA estimated spaces buttons',
                 timeSaversGroup: 'TIME SAVERS',
                 discussionForumLinkText: 'Discussion Forum',
                 showAddAltCityButton: 'Show "Add alt city" button',
@@ -200,17 +192,9 @@
             };
         }
 
-        // function log(message) {
-        //     console.log('ClickSaver:', message);
-        // }
-
         function logDebug(message) {
             console.debug('ClickSaver:', message);
         }
-
-        // function logWarning(message) {
-        //     console.warn('ClickSaver:', message);
-        // }
 
         function logError(message, ...args) {
             console.error(`${argsObject.scriptName}:`, message, ...args);
@@ -242,11 +226,8 @@
         function loadSettingsFromStorage() {
             const loadedSettings = readSettingsFromStorage();
             const defaultSettings = {
-                lastVersion: null,
                 roadButtons: true,
                 roadTypeButtons: ['St', 'PS', 'mH', 'MH', 'Fw', 'Rmp', 'PLR', 'PR', 'PB'],
-                parkingCostButtons: true,
-                parkingSpacesButtons: true,
                 setNewPLRCity: roadTypeDropdownOption.DEFAULT,
                 setNewPRCity: roadTypeDropdownOption.DEFAULT,
                 setNewRRCity: roadTypeDropdownOption.DEFAULT,
@@ -284,8 +265,6 @@
             $('.csAddRemoveAddressButtonCheckBoxContainer').toggle(_settings.addRemoveAddressButton);
             $('.csAddSwapPrimaryNameCheckBoxContainer').toggle(_settings.addSwapPrimaryNameButton);
 
-            // setChecked('csParkingSpacesButtonsCheckBox', _settings.parkingSpacesButtons);
-            // setChecked('csParkingCostButtonsCheckBox', _settings.parkingCostButtons);
             setDropdownValue('csSetPLRCityDropdown', _settings.setNewPLRCity);
             setDropdownValue('csSetPRCityDropdown', _settings.setNewPRCity);
             setDropdownValue('csSetRRCityDropdown', _settings.setNewRRCity);
@@ -315,7 +294,6 @@
         function writeSettingsToStorage() {
             const settings = {
                 ..._settings,
-                lastVersion: argsObject.scriptVersion,
                 roadTypeButtons: Object.keys(roadTypeSettings).filter(roadTypeAbbr => _settings.roadTypeButtons.includes(roadTypeAbbr))
             };
             localStorage.setItem(settingsStoreName, JSON.stringify(settings));
@@ -494,8 +472,6 @@
             const segmentIds = await getSelectedSegments();
             const segments = await getSegments(segmentIds);
 
-            // Temporarily remove this while bugs are worked out.
-            // WS.SDKMultiActionHack.groupActions(() => {
             // Check for same roadType is necessary to prevent an error.
             for (const segment of segments.filter(s => s.roadType !== roadType)) {
                 await sdk.DataModel.Segments.updateSegment({ segmentId: segment.id, roadType });
@@ -567,89 +543,6 @@
                 }
             });
         }
-
-        // function isPLA(item) {
-        //     return (item.model.type === 'venue') && item.model.attributes.categories.includes('PARKING_LOT');
-        // }
-
-        // function addParkingSpacesButtons() {
-        //     const $dropDown = $(PARKING_SPACES_DROPDOWN_SELECTOR);
-        //     const selItems = W.selectionManager.getSelectedFeatures();
-        //     const item = selItems[0];
-
-        //     // If it's not a PLA, exit.
-        //     if (!isPLA(item)) return;
-
-        //     $('#csParkingSpacesContainer').remove();
-        //     const $div = $('<div>', { id: 'csParkingSpacesContainer' });
-        //     const dropdownDisabled = $dropDown.attr('disabled') === 'disabled';
-        //     const optionNodes = $(`${PARKING_SPACES_DROPDOWN_SELECTOR} option`);
-
-        //     for (let i = 0; i < optionNodes.length; i++) {
-        //         const $option = $(optionNodes[i]);
-        //         const text = $option.text();
-        //         const selected = $option.val() === $dropDown.val();
-        //         $div.append(
-        //             // TODO css
-        //             $('<div>', {
-        //                 class: `btn waze-btn waze-btn-white${selected ? ' waze-btn-blue' : ''}${dropdownDisabled ? ' disabled' : ''}`,
-        //                 style: 'margin-bottom: 5px; height: 22px; padding: 2px 8px 0px 8px; margin-right: 3px;'
-        //             })
-        //                 .text(text)
-        //                 .data('val', $option.val())
-        //                 // eslint-disable-next-line func-names
-        //                 .hover(() => { })
-        //                 .click(function onParkingSpacesButtonClick() {
-        //                     if (!dropdownDisabled) {
-        //                         $(PARKING_SPACES_DROPDOWN_SELECTOR).val($(this).data('val')).change();
-        //                         addParkingSpacesButtons();
-        //                     }
-        //                 })
-        //         );
-        //     }
-
-        //     $dropDown.before($div);
-        //     $dropDown.hide();
-        // }
-
-        // function addParkingCostButtons() {
-        //     const $dropDown = $(PARKING_COST_DROPDOWN_SELECTOR);
-        //     const selItems = W.selectionManager.getSelectedFeatures();
-        //     const item = selItems[0];
-
-        //     // If it's not a PLA, exit.
-        //     if (!isPLA(item)) return;
-
-        //     $('#csParkingCostContainer').remove();
-        //     const $div = $('<div>', { id: 'csParkingCostContainer' });
-        //     const dropdownDisabled = $dropDown.attr('disabled') === 'disabled';
-        //     const optionNodes = $(`${PARKING_COST_DROPDOWN_SELECTOR} option`);
-        //     for (let i = 0; i < optionNodes.length; i++) {
-        //         const $option = $(optionNodes[i]);
-        //         const text = $option.text();
-        //         const selected = $option.val() === $dropDown.val();
-        //         $div.append(
-        //             $('<div>', {
-        //                 class: `btn waze-btn waze-btn-white${selected ? ' waze-btn-blue' : ''}${dropdownDisabled ? ' disabled' : ''}`,
-        //                 // TODO css
-        //                 style: 'margin-bottom: 5px; height: 22px; padding: 2px 8px 0px 8px; margin-right: 4px;'
-        //             })
-        //                 .text(text !== '' ? text : '?')
-        //                 .data('val', $option.val())
-        //                 // eslint-disable-next-line func-names
-        //                 .hover(() => { })
-        //                 .click(function onParkingCostButtonClick() {
-        //                     if (!dropdownDisabled) {
-        //                         $(PARKING_COST_DROPDOWN_SELECTOR).val($(this).data('val')).change();
-        //                         addParkingCostButtons();
-        //                     }
-        //                 })
-        //         );
-        //     }
-
-        //     $dropDown.before($div);
-        //     $dropDown.hide();
-        // }
 
         const addSwapPrimaryNameButton = latestAsync(
             async () => {
@@ -754,7 +647,6 @@
                 return;
             }
 
-            // WS.SDKMultiActionHack.groupActions(() => {
             const changeWithCityName = isChecked('csSwapWholeAddressCheckBox');
 
             const newPrimaryStreet = await getOrCreateStreet(
@@ -780,7 +672,6 @@
                     }
                 });
             }
-            // });
         }
 
         const updateAddressButtons = latestAsync(
@@ -1757,7 +1648,7 @@
             return $container;
         }
 
-        function createSettingsDropdown(id, settingName, titleText, options, optionalAttributes) {
+        function createSettingsDropdown(id, settingName, titleText, options) {
             const $container = $('<div>', { class: 'csDropdownContainer' });
             const $select = $('<select>', {
                 class: 'csSettingsControl',
@@ -1766,9 +1657,6 @@
             }).appendTo($container);
             if (titleText) {
                 $container.attr({ title: titleText });
-            }
-            if (optionalAttributes) {
-                $select.attr(optionalAttributes);
             }
             options.forEach(option => {
                 $select.append($('<option>', {
@@ -1790,12 +1678,6 @@
                 addSwapPrimaryNameButton(),
                 hideUncheckedRoadTypeButtons()
             ]);
-            // if ($(PARKING_SPACES_DROPDOWN_SELECTOR).length > 0 && isChecked('csParkingSpacesButtonsCheckBox')) {
-            //     addParkingSpacesButtons(); // TODO - add option setting
-            // }
-            // if ($(PARKING_COST_DROPDOWN_SELECTOR).length > 0 && isChecked('csParkingCostButtonsCheckBox')) {
-            //     addParkingCostButtons(); // TODO - add option setting
-            // }
         }
 
         function replaceWord(target, searchWord, replaceWithWord) {
@@ -1905,7 +1787,6 @@
                 const output = `${center.lat.toFixed(5)}, ${center.lon.toFixed(5)}`;
                 await navigator.clipboard.writeText(output);
                 WazeWrap.Alerts.info('WME ClickSaver', `Map center coordinate copied to clipboard:\n${output}`, false, false, 2000);
-                // console.debug('Map coordinates copied to clipboard:', center);
             } catch (err) {
                 console.error('Failed to copy map center coordinates to clipboard: ', err);
             }
@@ -2014,13 +1895,6 @@
                         if (!hasChips && matchesOrContains(addedNode, roadTypeChipSelector)) {
                             hasChips = true;
                         }
-                        // if (addedNode.querySelector(PARKING_SPACES_DROPDOWN_SELECTOR) && isChecked('csParkingSpacesButtonsCheckBox')) {
-                        //     addParkingSpacesButtons();
-                        // }
-                        // if (addedNode.querySelector(PARKING_COST_DROPDOWN_SELECTOR)
-                        //     && isChecked('csParkingCostButtonsCheckBox')) {
-                        //     addParkingCostButtons();
-                        // }
                         if (!hasAddressEdit && matchesOrContains(addedNode, 'div.address-edit')) {
                             hasAddressEdit = true;
                         }
@@ -2416,21 +2290,10 @@
         init().catch(ex => console.error(`${argsObject.scriptName}: Initialization failed.`, ex));
     } // END clicksaver function (used to be injected, now just runs as a function)
 
-    // function exists(...objects) {
-    //     return objects.every(object => typeof object !== 'undefined' && object !== null);
-    // }
-
     function injectScript(argsObject) {
         // 3/31/2023 - removing script injection due to loading errors that I can't track down ("require is not defined").
         // Not sure if injection is needed anymore. I believe it was to get around an issue with Greasemonkey / Firefox.
         clicksaver(argsObject);
-        // if (exists(require, $)) {
-        //     GM_addElement('script', {
-        //         textContent: `(function(){${clicksaver.toString()}\n clicksaver(${JSON.stringify(argsObject).replace('\'', '\\\'')})})();`
-        //     });
-        // } else {
-        //     setTimeout(() => injectScript(argsObject), 250);
-        // }
     }
 
     function setValue(object, path, value) {
