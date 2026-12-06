@@ -14,7 +14,6 @@
 // ==/UserScript==
 
 /* global $ */
-/* global I18n */
 /* global WazeWrap */
 /* global bootstrap */
 
@@ -40,6 +39,7 @@
         const addressEditSelector = '#segment-edit-general div.address-edit';
         const roadTypeLabelSelector = '#segment-edit-general > form > div > div.road-type-control > wz-label';
         const settingsStoreName = 'clicksaver_settings';
+        const defaultLocale = 'en-us';
         const defaultTranslation = {
             roadTypeButtons: {
                 St: { text: 'St' },
@@ -62,19 +62,17 @@
             prefs: {
                 dropdownHelperGroup: 'DROPDOWN HELPERS',
                 roadTypeButtons: 'Add road type buttons',
-                useOldRoadColors: 'Use old road colors (requires refresh)',
+                useOldRoadColors: 'Use old road colors',
                 setCityToDefault: 'Keep default value',
                 setStreetCityToNone: 'Set Street/City to None (new seg\'s only)',
-                // eslint-disable-next-line camelcase
-                setStreetCityToNone_Title: 'NOTE: Only works if connected directly or indirectly'
+                setStreetCityToNoneTooltip: 'NOTE: Only works if connected directly or indirectly'
                     + ' to a segment with State / Country already set.',
                 setCityToConnectedSegCity: 'Set City to connected segment\'s City',
                 timeSaversGroup: 'TIME SAVERS',
                 discussionForumLinkText: 'Discussion Forum',
                 showAddAltCityButton: 'Show "Add alt city" button',
                 showSwapDrivingWalkingButton: 'Show "Swap driving<->walking segment type" button',
-                // eslint-disable-next-line camelcase
-                showSwapDrivingWalkingButton_Title: 'Swap between driving-type and walking-type segments. WARNING! This will DELETE and recreate the segment.',
+                showSwapDrivingWalkingButtonTooltip: 'Swap between driving-type and walking-type segments. WARNING! This will DELETE and recreate the segment.',
                 showSwapStreetNamesButton: 'Show swap primary and alternative street name button',
                 swapWholeAddress: 'Include city name when swapping street names',
                 addCompactColors: 'Add colors to compact mode road type buttons',
@@ -86,8 +84,24 @@
                 removeAddressButton: 'Address (street & city)'
             },
             swapSegmentTypeWarning: 'This will DELETE the segment and recreate it. Any speed data will be lost. This message will only be displayed once. Continue?',
-            // eslint-disable-next-line camelcase
-            swapSegmentTypeError_Paths: 'Paths must be removed from segment before changing between driving and pedestrian road type.',
+            swapSegmentTypeErrorPaths: 'Paths must be removed from segment before changing between driving and pedestrian road type.',
+            swapSegmentTypeErrorClosures: 'Cannot swap a segment with active road closures.',
+            swapSegmentTypeErrorJunctionBox: 'Cannot swap a segment that is part of a junction box.',
+            swapSegmentTypeErrorDeletePermission: 'You do not have permission to delete this segment.',
+            swapSegmentTypeErrorMixedSelection: 'Cannot swap a mixed selection of driving and pedestrian segments.',
+            swapSegmentTypeErrorDeleteFailed: 'This segment cannot be deleted.',
+            swapSegmentTypeErrorDeleteFailedUndone: 'This segment cannot be deleted. Previous deletions were undone.',
+            swapSegmentTypeErrorDeleteFailedReload: 'This segment cannot be deleted. Reload without saving to restore previously deleted segments.',
+            swapSegmentTypeErrorRecreateFailedUndone: 'Failed to recreate segment. Deletion was undone.',
+            swapSegmentTypeErrorRecreateFailedReload: 'Segment was deleted but could not be recreated. Reload without saving to restore it.',
+            swapSegmentTypeWarningRestoreAddress: 'Could not restore the segment address.',
+            swapSegmentTypeWarningRestoreAttributes: 'Could not restore all segment attributes (direction, elevation, or lock).',
+            swapSegmentTypeWarningRestoreHouseNumbers: 'Could not restore {count} house number(s).',
+            swapSegmentTypeWarningReconnectJunctions: '{count} junction(s) could not be automatically reconnected.',
+            swapSegmentTypeInfoPanning: 'Panning to load off-screen segment data...',
+            copyCoordinatesToast: 'Map center coordinates copied to clipboard:\n{coords}',
+            drawNewSegmentsTwoWayToast: 'New segments will be drawn as <b>two-way</b>.',
+            drawNewSegmentsOneWayToast: 'New segments will be drawn as <b>one-way</b>.',
             addAltCityButtonText: 'Add alt city',
             removeStreetButtonText: 'Street',
             removeCityButtonText: 'City',
@@ -179,6 +193,7 @@
         /* eslint-enable object-curly-newline */
         let _settings = {};
         let trans; // Translation object
+        let roadTypeNamesById = new Map();
         let swapPedestrianPermitted = false;
 
         function latestAsync(compute, render) {
@@ -449,7 +464,7 @@
                                 $('<button>', {
                                     type: 'button',
                                     class: `cs-rt-button cs-rt-button-${roadTypeKey}`,
-                                    title: I18n.t('segment.road_types')[roadTypeSetting.id]
+                                    title: roadTypeNamesById.get(roadTypeSetting.id) ?? ''
                                 })
                                     .text(trans.roadTypeButtons[roadTypeKey].text)
                                     .on('click', () => {
@@ -932,7 +947,7 @@
             async function move(lonLat, zoomLevel, currentZoom, until = null) {
                 if (!originalView) {
                     originalView = { lonLat: await sdk.Map.getMapCenter(), zoomLevel: currentZoom };
-                    WazeWrap.Alerts.info(argsObject.scriptName, 'Panning to load off-screen segment data...', false, false, 2000);
+                    WazeWrap.Alerts.info(argsObject.scriptName, trans.swapSegmentTypeInfoPanning, false, false, 2000);
                 }
                 await moveMapAndWait(lonLat, zoomLevel, until);
             }
@@ -1001,28 +1016,28 @@
 
         async function validateSegmentForSwap(segment, junctionBoxSegmentIds, pathSegmentIds) {
             if (segment.hasClosures) {
-                return 'Cannot swap a segment with active road closures.';
+                return trans.swapSegmentTypeErrorClosures;
             }
             if (pathSegmentIds.has(segment.id)) {
-                return 'Cannot swap a segment that is part of a path.';
+                return trans.swapSegmentTypeErrorPaths;
             }
             if (junctionBoxSegmentIds.has(segment.id)
                 || await sdk.DataModel.Segments.isContainedInBigJunction({ segmentId: segment.id })) {
-                return 'Cannot swap a segment that is part of a junction box.';
+                return trans.swapSegmentTypeErrorJunctionBox;
             }
             const canDelete = await sdk.DataModel.Segments.hasPermissions({
                 segmentId: segment.id,
                 permission: 'DELETE'
             });
             if (!canDelete) {
-                return 'You do not have permission to delete this segment.';
+                return trans.swapSegmentTypeErrorDeletePermission;
             }
             return null;
         }
 
         async function validateSegmentsForSwap(segments) {
             if (!isSameRoadCategory(segments)) {
-                return 'Cannot swap a mixed selection of driving and pedestrian segments.';
+                return trans.swapSegmentTypeErrorMixedSelection;
             }
             const junctionBoxSegmentIds = new Set();
             const pathSegmentIds = new Set();
@@ -1121,16 +1136,15 @@
             for (const snapshot of snapshots) {
                 const deleted = await errorHandler(() => sdk.DataModel.Segments.deleteSegment({ segmentId: snapshot.id }));
                 if (!deleted) {
-                    const baseError = 'This segment cannot be deleted.';
                     if (undoSteps === 0) {
-                        return { idMap: null, error: baseError };
+                        return { idMap: null, error: trans.swapSegmentTypeErrorDeleteFailed };
                     }
                     const rolledBack = await undoStepsCount(undoSteps);
                     return {
                         idMap: null,
                         error: rolledBack
-                            ? `${baseError} Previous deletions were undone.`
-                            : `${baseError} Reload without saving to restore previously deleted segments.`
+                            ? trans.swapSegmentTypeErrorDeleteFailedUndone
+                            : trans.swapSegmentTypeErrorDeleteFailedReload
                     };
                 }
                 undoSteps += 1;
@@ -1150,8 +1164,8 @@
                     return {
                         idMap: null,
                         error: undone
-                            ? 'Failed to recreate segment. Deletion was undone.'
-                            : 'Segment was deleted but could not be recreated. Reload without saving to restore it.'
+                            ? trans.swapSegmentTypeErrorRecreateFailedUndone
+                            : trans.swapSegmentTypeErrorRecreateFailedReload
                     };
                 }
                 idMap.set(snapshot.id, segmentId);
@@ -1218,13 +1232,13 @@
 
             const warnings = [];
             if (hasAddressFailure) {
-                warnings.push('Could not restore the segment address.');
+                warnings.push(trans.swapSegmentTypeWarningRestoreAddress);
             }
             if (hasAttributeFailure) {
-                warnings.push('Could not restore all segment attributes (direction, elevation, or lock).');
+                warnings.push(trans.swapSegmentTypeWarningRestoreAttributes);
             }
             if (failedHouseNumbers > 0) {
-                warnings.push(`Could not restore ${failedHouseNumbers} house number(s).`);
+                warnings.push(trans.swapSegmentTypeWarningRestoreHouseNumbers.replace('{count}', failedHouseNumbers));
             }
             return warnings;
         }
@@ -1302,8 +1316,8 @@
                 const $button = $('<button>', {
                     type: 'button',
                     id: 'csBtnSwapPedestrianRoadType',
-                    title: trans.prefs.showSwapDrivingWalkingButton_Title,
-                    'aria-label': trans.prefs.showSwapDrivingWalkingButton_Title
+                    title: trans.prefs.showSwapDrivingWalkingButtonTooltip,
+                    'aria-label': trans.prefs.showSwapDrivingWalkingButtonTooltip
                 }).append(`
                     <i class="w-icon w-icon-walk" aria-hidden="true"></i>
                     <i class="w-icon w-icon-arrow-two-way cs-swap-ped-arrow" aria-hidden="true"></i>
@@ -1372,7 +1386,7 @@
                 const failedJunctionCount = await reconnectJunctions(plan.junctions, replacement.idMap, viewport.loadAt);
                 const totalFailedJunctions = plan.unloadedNodeCount + failedJunctionCount;
                 if (totalFailedJunctions > 0) {
-                    warnings.push(`${totalFailedJunctions} junction(s) could not be automatically reconnected.`);
+                    warnings.push(trans.swapSegmentTypeWarningReconnectJunctions.replace('{count}', totalFailedJunctions));
                 }
                 if (warnings.length > 0) {
                     WazeWrap.Alerts.warning(argsObject.scriptName, warnings.join('<br>'));
@@ -1485,7 +1499,7 @@
             Object.keys(roadTypeSettings).forEach(roadTypeAbbr => {
                 const roadType = roadTypeSettings[roadTypeAbbr];
                 const id = `cs${roadTypeAbbr}CheckBox`;
-                const title = I18n.t('segment.road_types')[roadType.id];
+                const title = roadTypeNamesById.get(roadType.id) ?? roadTypeAbbr;
                 const $roadTypeContainer = createSettingsCheckbox(id, 'roadType', title, null, {
                     'data-road-type': roadTypeAbbr
                 });
@@ -1500,7 +1514,7 @@
                         createSettingsDropdown(
                             `csSet${roadTypeAbbr}CityDropdown`,
                             `setNew${roadTypeAbbr}City`,
-                            '',
+                            trans.prefs.setStreetCityToNoneTooltip,
                             options
                         )
                     );
@@ -1740,13 +1754,13 @@
             return true;
         }
 
-        function getTranslationObject() {
+        function getTranslationObject(localeCode) {
             if (argsObject.useDefaultTranslation) {
                 return defaultTranslation;
             }
-            let locale = I18n.currentLocale().toLowerCase();
-            if (!argsObject.translations.hasOwnProperty(locale)) {
-                locale = 'en-us';
+            let locale = (localeCode || defaultLocale).toLowerCase();
+            if (!Object.hasOwn(argsObject.translations, locale)) {
+                locale = defaultLocale;
             }
             const loaded = argsObject.translations[locale] ?? {};
             return {
@@ -1786,7 +1800,7 @@
                 const center = await sdk.Map.getMapCenter();
                 const output = `${center.lat.toFixed(5)}, ${center.lon.toFixed(5)}`;
                 await navigator.clipboard.writeText(output);
-                WazeWrap.Alerts.info('WME ClickSaver', `Map center coordinate copied to clipboard:\n${output}`, false, false, 2000);
+                WazeWrap.Alerts.info(argsObject.scriptName, trans.copyCoordinatesToast.replace('{coords}', output), false, false, 2000);
             } catch (err) {
                 console.error('Failed to copy map center coordinates to clipboard: ', err);
             }
@@ -1796,7 +1810,10 @@
             const options = await sdk.Settings.getUserSettings();
             options.isCreateRoadsAsTwoWay = !options.isCreateRoadsAsTwoWay;
             await sdk.Settings.setUserSettings(options);
-            WazeWrap.Alerts.info('WME ClickSaver', `New segments will be drawn as <b>${options.isCreateRoadsAsTwoWay ? 'two-way' : 'one-way'}</b>.`, false, false, 2000);
+            const message = options.isCreateRoadsAsTwoWay
+                ? trans.drawNewSegmentsTwoWayToast
+                : trans.drawNewSegmentsOneWayToast;
+            WazeWrap.Alerts.info(argsObject.scriptName, message, false, false, 2000);
         }
 
         async function createShortcut(shortcutId, description, callback) {
@@ -1856,11 +1873,17 @@
         async function init() {
             logDebug('Initializing...');
 
-            trans = getTranslationObject();
+            const [{ localeCode }, roadTypes, swapPermitted] = await Promise.all([
+                Promise.resolve(sdk.Settings.getLocale()),
+                Promise.resolve(sdk.DataModel.Segments.getRoadTypes()),
+                isSwapPedestrianPermitted()
+            ]);
+            trans = getTranslationObject(localeCode);
+            roadTypeNamesById = new Map(roadTypes.map(rt => [rt.id, rt.localizedName]));
+            swapPedestrianPermitted = swapPermitted;
 
             document.addEventListener('paste', onPaste);
 
-            swapPedestrianPermitted = await isSwapPedestrianPermitted();
             await sdk.Events.trackDataModelEvents({ dataModelName: 'segments' });
             sdk.Events.on({
                 eventName: 'wme-data-model-objects-changed',
@@ -2321,8 +2344,13 @@
         for (iRow = 1; iRow < arrayIn.length; iRow++) {
             const row = arrayIn[iRow];
             const propertyPath = row[0];
+            if (!propertyPath) {
+                continue;
+            }
             for (iCol = 1; iCol < row.length; iCol++) {
-                setValue(translations[languages[iCol]], propertyPath, row[iCol]);
+                if (row[iCol]) {
+                    setValue(translations[languages[iCol]], propertyPath, row[iCol]);
+                }
             }
         }
         return translations;
