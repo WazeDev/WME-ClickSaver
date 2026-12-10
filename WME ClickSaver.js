@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            WME ClickSaver
 // @namespace       https://greasyfork.org/users/45389
-// @version         2026.12.06.001
+// @version         2026.12.10.001
 // @description     Various UI changes to make editing faster and easier.
 // @author          MapOMatic
 // @include         /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
@@ -25,8 +25,7 @@
 (function main() {
     'use strict';
 
-    const updateMessage = 'Address removal buttons can now be enabled independently. Choose any combination of Street, City and Address (street & city) removal buttons.<br><br>' +
-        '<i>Note: If you previously had both Street and City checked for a single button, enable "Address (street & city)" to get the combined button back.</i>';
+    const updateMessage = 'Roundabouts are swappable again!';
     const scriptName = GM_info.script.name;
     const scriptVersion = GM_info.script.version;
     const downloadUrl = 'https://greasyfork.org/scripts/369629-wme-clicksaver/code/WME%20ClickSaver.user.js';
@@ -1110,9 +1109,6 @@
         }
 
         async function validateSegmentForSwap(segment, junctionBoxSegmentIds, pathSegmentIds) {
-            if (segment.junctionId != null) {
-                return 'Cannot swap a roundabout segment.';
-            }
             if (segment.hasClosures) {
                 return 'Cannot swap a segment with active road closures.';
             }
