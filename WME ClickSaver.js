@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            WME ClickSaver
 // @namespace       https://greasyfork.org/users/45389
-// @version         2026.12.10.001
+// @version         2026.12.15.001
 // @description     Various UI changes to make editing faster and easier.
 // @author          MapOMatic
 // @include         /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
@@ -20,7 +20,16 @@
 (function main() {
     'use strict';
 
-    const updateMessage = 'Roundabouts are swappable again!';
+    const updateMessage = 'Added new keyboard shortcuts (configure them in Keyboard shortcuts menu):' +
+        '<ul>' +
+        '<li>Toggle new segment all turns allowed</li>' +
+        '<li>Toggle compact mode</li>' +
+        '<li>Remove street name</li>' +
+        '<li>Remove city name</li>' +
+        '<li>Remove street and city name</li>' +
+        '<li>Add alt city</li>' +
+        '<li>Swap driving/walking segment type</li>' +
+        '</ul>';
     const scriptName = GM_info.script.name;
     const scriptVersion = GM_info.script.version;
     const downloadUrl = 'https://greasyfork.org/scripts/369629-wme-clicksaver/code/WME%20ClickSaver.user.js';
@@ -129,6 +138,10 @@
         copyCoordinatesToast: 'Map center coordinates copied to clipboard:\n{coords}',
         drawNewSegmentsTwoWayToast: 'New segments will be drawn as <b>two-way</b>.',
         drawNewSegmentsOneWayToast: 'New segments will be drawn as <b>one-way</b>.',
+        drawNewSegmentsAllTurnsAllowedToast: 'New segments will be drawn with <b>all turns allowed</b>.',
+        drawNewSegmentsNoTurnsAllowedToast: 'New segments will be drawn with <b>no turns allowed</b>.',
+        compactModeEnabledToast: '<b>Compact mode</b> enabled.',
+        compactModeDisabledToast: '<b>Compact mode</b> disabled.',
         addAltCityButtonText: 'Add alt city',
         removeStreetButtonText: 'Street',
         removeCityButtonText: 'City',
@@ -143,6 +156,7 @@
         {
             checkboxId: 'csRemoveStreetNameCheckBox',
             settingName: 'removeStreetName',
+            shortcutId: 'removeStreetShortcut',
             prefLabelKey: 'removeStreetButton',
             prefTooltipKey: 'removeStreetButtonTooltip',
             textKey: 'removeStreetButtonText',
@@ -154,6 +168,7 @@
         {
             checkboxId: 'csRemoveCityNameCheckBox',
             settingName: 'removeCityName',
+            shortcutId: 'removeCityShortcut',
             prefLabelKey: 'removeCityButton',
             textKey: 'removeCityButtonText',
             tooltipKey: 'removeCityButtonTooltip',
@@ -164,6 +179,7 @@
         {
             checkboxId: 'csRemoveStreetAndCityNameCheckBox',
             settingName: 'removeStreetAndCityName',
+            shortcutId: 'removeAddressShortcut',
             prefLabelKey: 'removeAddressButton',
             textKey: 'removeAddressButtonText',
             tooltipKey: 'removeAddressButtonTooltip',
@@ -651,7 +667,7 @@
                 ? hasSegmentsPermission(selectedSegmentIds, 'EDIT_PROPERTIES')
                 : Promise.resolve(false);
             const hasHouseNumbersPromise = enabledRemoveConfigs.some(config => config.removeStreet)
-                ? getSegments(selectedSegmentIds).then(segments => segments.some(segment => segment.hasHouseNumbers))
+                ? hasAnyHouseNumbers(selectedSegmentIds)
                 : Promise.resolve(false);
             let primaryStreetsEqualPromise = Promise.resolve(false);
             if (showAltCity) {
@@ -739,9 +755,26 @@
         return disabled ? $('<span>', { class: 'cs-address-btn-wrap', title }).append($btn) : $btn;
     }
 
+    async function hasAnyHouseNumbers(segmentIds) {
+        const segments = await getSegments(segmentIds);
+        return segments.some(segment => segment.hasHouseNumbers);
+    }
+
     async function onRemoveAddressButton({ removeStreet, removeCity }) {
         const selectedSegmentIds = await getSelectedSegments();
         if (!selectedSegmentIds.length) {
+            return;
+        }
+
+        const [canEdit, hasHouseNumbers] = await Promise.all([
+            hasSegmentsPermission(selectedSegmentIds, 'EDIT_PROPERTIES'),
+            removeStreet ? hasAnyHouseNumbers(selectedSegmentIds) : Promise.resolve(false)
+        ]);
+        if (!canEdit) {
+            return;
+        }
+        if (hasHouseNumbers) {
+            WazeWrap.Alerts.warning(scriptName, trans.segmentHasStreetNameAndHouseNumbers);
             return;
         }
 
@@ -812,18 +845,25 @@
     }
 
     async function onAddAltCityButtonClick() {
-        const segmentId = (await getSelectedSegments())?.[0];
-        if (segmentId == null) {
+        const addAltBtn = document.querySelector('wz-button.add-alt-street-btn:not([disabled])');
+        if (!addAltBtn || addAltBtn.disabled) {
             return;
         }
-        const addr = await sdk.DataModel.Segments.getAddress({ segmentId });
+        const selectedSegmentIds = await getSelectedSegments();
+        if (!selectedSegmentIds.length) {
+            return;
+        }
+        const addresses = await getAddresses(selectedSegmentIds);
+        if (!arePrimaryStreetsEqual(addresses)) {
+            return;
+        }
 
-        $('wz-button.add-alt-street-btn').click();
+        addAltBtn.click();
 
         // Set the street name field
         const streetInput = await waitForShadowElem('wz-autocomplete.alt-street-name', 'wz-text-input');
         streetInput.focus();
-        streetInput.value = addr?.street?.name ?? '';
+        streetInput.value = addresses[0]?.street?.name ?? '';
 
         // Clear the city name field
         const cityInput = await waitForShadowElem('wz-autocomplete.alt-city-name', 'wz-text-input');
@@ -1292,7 +1332,7 @@
     let isSwappingSegments = false;
 
     async function onSwapPedestrianButtonClick() {
-        if (isSwappingSegments) {
+        if (!swapPedestrianPermitted || isSwappingSegments) {
             return;
         }
 
@@ -1304,12 +1344,12 @@
         let newSegmentIds = [];
 
         try {
-            if (!(await confirmPedestrianSwap())) {
+            const selectedSegmentIds = await getSelectedSegments();
+            if (!selectedSegmentIds.length) {
                 return;
             }
 
-            const selectedSegmentIds = await getSelectedSegments();
-            if (!selectedSegmentIds?.length) {
+            if (!(await confirmPedestrianSwap())) {
                 return;
             }
 
@@ -1762,27 +1802,56 @@
         }
     }
 
-    async function onToggleDrawNewRoadsAsTwoWayShortcut() {
+    async function toggleUserSettingShortcut(settingKey, enabledToast, disabledToast) {
         const options = await sdk.Settings.getUserSettings();
-        options.isCreateRoadsAsTwoWay = !options.isCreateRoadsAsTwoWay;
+        options[settingKey] = !options[settingKey];
         await sdk.Settings.setUserSettings(options);
-        const message = options.isCreateRoadsAsTwoWay
-            ? trans.drawNewSegmentsTwoWayToast
-            : trans.drawNewSegmentsOneWayToast;
-        showInfoAlert(message);
+        showInfoAlert(options[settingKey] ? enabledToast : disabledToast);
     }
 
-    async function createShortcut(shortcutId, description, callback) {
+    async function createShortcut(shortcutId, description, handler) {
         let shortcutKeys = _settings.shortcuts?.[shortcutId] ?? null;
         if (shortcutKeys && await sdk.Shortcuts.areShortcutKeysInUse({ shortcutKeys })) {
             shortcutKeys = null;
         }
+        const callback = () => runAsync(handler);
         await sdk.Shortcuts.createShortcut({
             shortcutId,
             shortcutKeys,
             description,
             callback
         });
+    }
+
+    async function registerShortcuts() {
+        const shortcuts = [
+            [
+                'toggleTwoWaySegDrawingShortcut',
+                'Toggle new segment two-way drawing',
+                () => toggleUserSettingShortcut('isCreateRoadsAsTwoWay', trans.drawNewSegmentsTwoWayToast, trans.drawNewSegmentsOneWayToast)
+            ],
+            [
+                'toggleAllTurnsAllowedShortcut',
+                'Toggle new segment all turns allowed',
+                () => toggleUserSettingShortcut('isCreateRoadsWithAllTurnsAllowed', trans.drawNewSegmentsAllTurnsAllowedToast, trans.drawNewSegmentsNoTurnsAllowedToast)
+            ],
+            [
+                'toggleCompactModeShortcut',
+                'Toggle compact mode',
+                () => toggleUserSettingShortcut('isCompactMode', trans.compactModeEnabledToast, trans.compactModeDisabledToast)
+            ],
+            ['copyCoordinatesShortcut', 'Copy map center coordinates', onCopyCoordinatesShortcut],
+            ...removeAddressButtonConfigs.map(({ shortcutId, tooltipKey, removeStreet, removeCity }) => [
+                shortcutId,
+                defaultTranslation[tooltipKey],
+                () => onRemoveAddressButton({ removeStreet, removeCity })
+            ]),
+            ['addAltCityShortcut', defaultTranslation.addAltCityButtonText, onAddAltCityButtonClick]
+        ];
+        if (swapPedestrianPermitted) {
+            shortcuts.push(['swapPedestrianShortcut', 'Swap driving/walking segment type', onSwapPedestrianButtonClick]);
+        }
+        await Promise.all(shortcuts.map(([id, description, callback]) => errorHandler(() => createShortcut(id, description, callback))));
     }
 
     const hideUncheckedRoadTypeButtons = latestAsync(
@@ -1930,8 +1999,7 @@
         await initUserPanel();
         loadSettingsFromStorage();
         injectCss();
-        await errorHandler(() => createShortcut('toggleTwoWaySegDrawingShortcut', 'Toggle new segment two-way drawing', onToggleDrawNewRoadsAsTwoWayShortcut));
-        await errorHandler(() => createShortcut('copyCoordinatesShortcut', 'Copy map center coordinates', onCopyCoordinatesShortcut));
+        await registerShortcuts();
         window.addEventListener('beforeunload', writeSettingsToStorage, false);
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'hidden') runAsync(saveSettingsToStorage);
